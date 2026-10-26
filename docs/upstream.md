@@ -59,7 +59,7 @@
 | 出站强制 `stream:true` | `internal/upstream/payload.go` |
 | 多协议入口（Anthropic / Responses / Gemini）与 OpenAI 互转 | `internal/convert`（`AnthropicToOpenAI` / `ResponsesToOpenAI` / `GeminiToOpenAI` 与三个 `*Stream` 编码器）；路由与管道 `internal/server/protocol.go`（`runPipeline` / `relayOpenAIStream`）；注册点 `internal/server/handler.go`（`NewHandler`） |
 | 多协议鉴权凭证位置兼容（`x-api-key` / `x-goog-api-key` / `?key=`） | `internal/server/protocol.go`（`protoToken` / `withAuthAny`）、`internal/httpauth/httpauth.go`（`VerifyToken`） |
-| 模型级 6004 冷却精确对齐上游墙钟（`model_rate_max` 为可选封顶，默认不封顶） | `internal/pool/cooldown.go`（`CooldownSoftForModel` / `cappedModelUntilLocked` / `modelBackoffCapLocked`）；配置解析 `cmd/server/config.go`（`ModelRateMaxDur`）；注入 `cmd/server/main.go` |
+| 模型级 6004/6008 冷却精确对齐上游墙钟（`model_rate_max` 为可选封顶，默认不封顶） | `internal/pool/cooldown.go`（`CooldownSoftForModel` / `cappedModelUntilLocked` / `modelBackoffCapLocked`）；配置解析 `cmd/server/config.go`（`ModelRateMaxDur`）；注入 `cmd/server/main.go` |
 | 该模型全池限额 → 429 + 原因（而非 503） | `internal/server/handler.go`（`ModelBlockSummary` 归因分支）、`internal/pool/cooldown.go`（`ModelBlockSummary`） |
 | 面板展示模型级限额（逐行 + 折叠） | `internal/panel/app.js`（`rlmRows` / `hmClock` / `renderAccounts`）；`internal/panel/index.html`（`.rlm-box` 样式） |
 | DeepSeek 思维链注入（`thinking.type=enabled`） | `internal/upstream/thinking.go`（`injectThinking`） |
@@ -68,7 +68,7 @@
 | Degraded 中性提示词常量 | `internal/prompt/prompt.go` |
 | 降级触发与次日 00:00 CST 重置 | `internal/server/degrade.go`（`Trigger` / `nextMidnightCST`） |
 | 内容拦截不罚号 + `passthrough` / `append` 降级重试 | `internal/upstream/client.go`（`Classify`）、`internal/server/handler.go`（`applyErrorPolicy`） |
-| 6004 模型级限流 code 与重置时间解析 | `internal/upstream/client.go` |
+| 6004/6008 模型级限流 code 与重置时间解析（另含「可切换其他模型」文案兜底） | `internal/upstream/client.go`（`IsModelRateLimit` / `ModelRateLimitReason` / `ParseRateReset`） |
 | `11101` / Unmarshal 失败不罚号 | `internal/upstream/client.go`（`Classify`）；处理分支 `internal/server/handler.go`（`applyErrorPolicy`） |
 | 出站 UA 默认官方三段式（可整体覆盖） | `internal/upstream/headers.go`（`defaultClientVersion` / `defaultCliVersion` / `defaultWorkBuddyUAFor`）；配置接线 `cmd/server/config.go` |
 | session-dead 连续阈值 3 才禁用 | `internal/pool/entry.go`（`sessionDeadThreshold`）；调用点 `internal/scheduler/scheduler.go` |

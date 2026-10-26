@@ -126,6 +126,12 @@ func TestIsModelRateLimit(t *testing.T) {
 		// 6004：模型级限流（issue #31 的核心场景）。
 		{`{"code":6004,"msg":"将在 2026-09-11 18:33:27 UTC+8 重置"}`, true},
 		{`{"code": 6004,"msg":"x"}`, true},
+		// 6008：现行模型级限流码（2026-10 实测），与 6004 同语义。
+		{`{"code":6008,"msg":"您的使用量已超出频率限制，将在 2026-10-27 03:01:25 UTC+8 重置，您也可以切换其他模型继续使用。"}`, true},
+		{`{"code": 6008,"msg":"x"}`, true},
+		{`{"code":"6008","msg":"x"}`, true},
+		// 文案兜底：未收录业务码但明示"可切换其他模型"也算模型级。
+		{`{"code":6099,"msg":"您也可以切换其他模型继续使用。"}`, true},
 		// 其他 code（非模型级限流）→ 不算。
 		{`{"code":11140,"msg":"The model provider is rate-limiting requests."}`, false},
 		{`{"code":1,"msg":"429 rate limit"}`, false},

@@ -1299,13 +1299,14 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 		// 不需要异步核查（冗余）。立即换号。
 		h.cfg.Pool.CooldownUntilTomorrow4AM(uid, "余额不足")
 	case upstream.ErrSoftRate:
-		// 6004 = 模型级用量限流（文案明示"可切换其他模型继续使用"）：**先判**，与
-		// 有无重置文案无关——模型级信号不该因文案变体/被截断而升级成账号级惩罚
+		// 6004/6008 = 模型级用量限流（文案明示"可切换其他模型继续使用"）：**先判**，
+		// 与有无重置文案无关——模型级信号不该因文案变体/被截断而升级成账号级惩罚
 		// （那会让整个账号停 10 分钟起）。有文案精确冷到该墙钟（直接采信上游时间，
 		// 不被 soft_rate_max 截断），无文案走模型级有界退避（见 CooldownSoftForModel）。
+		// reason 由 ModelRateLimitReason 带实际业务码（6008 不再被误记成 6004）。
 		if upstream.IsModelRateLimit(body) {
 			resetAt, _ := upstream.ParseRateReset(body) // 可能零值（无文案 / 变体形态）
-			h.cfg.Pool.CooldownSoftForModel(uid, h.softCooldown(), resetAt, model, "6004 model rate limit")
+			h.cfg.Pool.CooldownSoftForModel(uid, h.softCooldown(), resetAt, model, upstream.ModelRateLimitReason(body))
 			return
 		}
 		// 账号级软限流（非 6004）：对齐上游重置时间（11140 rate-limiting 等形态）。
