@@ -506,6 +506,12 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		}
 		st.CoolKind = e.coolKind.String()
 	}
+	// reason 只在与「当前不可用态」绑定时输出：冷却/熔断/降权到期后 e.reason 会残留
+	// 上一次原因（如 "429 rate limit"），无条件下发会让「可用」账号挂一条误导性备注
+	// （面板实测：恢复后仍显示 "429 rate limit"，看起来像还在被限流）。
+	if !st.Disabled && !st.Cooling && !now.Before(st.DegradeUntil) {
+		st.Reason = ""
+	}
 	return st
 }
 

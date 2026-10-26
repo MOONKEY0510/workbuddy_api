@@ -263,7 +263,10 @@ function renderAccounts(list) {
           esc(rlmTip) + '">模型限流 ×' + rlm.length + '</span>';
       }
     }
-    const note = s.reason ? '<div class="hint" style="font-size:11.5px;color:var(--ink-3);margin-top:3px">' + esc(s.reason) + '</div>' : '';
+    // reason 只在真正处于不可用态时展示：冷却/降权到期后后端可能仍带历史原因，
+    // 无条件渲染会让「可用」账号挂一条 "429 rate limit" 的误导性备注。
+    const note = (s.reason && (s.disabled || cool > 0))
+      ? '<div class="hint" style="font-size:11.5px;color:var(--ink-3);margin-top:3px">' + esc(s.reason) + '</div>' : '';
     // 多模型同时限额：每模型一行（见 rlmRows），带 "限流" 前缀标一行。
     const rlmNote = rlm.length
       ? '<div class="rlm-box" title="' + esc(rlmTip) + '"><span class="rlm-cap">限流</span>' + rlmRows(rlm) + '</div>'
