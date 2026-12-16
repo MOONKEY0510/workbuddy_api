@@ -11,24 +11,30 @@ package panel
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
 )
 
 const (
-	upstreamBaseCN      = "https://copilot.tencent.com"
-	upstreamBaseGlobal  = "https://www.workbuddy.ai"
-	clientUA            = "CLI/2.63.2 CodeBuddy/2.63.2"
-	originRefererCN     = "https://www.codebuddy.cn"
-	originRefererGlobal = "https://www.workbuddy.ai"
+	upstreamBaseCN             = "https://www.workbuddy.cn"
+	upstreamBaseGlobal         = "https://www.workbuddy.ai"
+	defaultClientVersionCN     = "5.13.1"
+	defaultClientVersionGlobal = "5.12.4"
+	defaultCliVersionCN        = "2.185.0"
+	defaultCliVersionGlobal    = "2.181.0"
 )
 
 // loginEndpoints 按 realm 返回设备授权三端点（auth/state、token、account）+ Origin。
@@ -36,28 +42,46 @@ const (
 func loginEndpoints(realm string) (state, token, account, origin string) {
 	if realm == "global" {
 		base := upstreamBaseGlobal
-		return base + "/v2/plugin/auth/state?platform=CLI",
+		return base + "/v2/plugin/auth/state?platform=workbuddy-ai",
 			base + "/v2/plugin/auth/token?state=",
-			base + "/v2/plugin/login/account?state=",
-			originRefererGlobal
+			base + "/v2/plugin/account",
+			base
 	}
 	base := upstreamBaseCN
-	return base + "/v2/plugin/auth/state?platform=CLI",
+	return base + "/v2/plugin/auth/state?platform=workbuddy",
 		base + "/v2/plugin/auth/token?state=",
-		base + "/v2/plugin/login/account?state=",
-		originRefererCN
+		base + "/v2/plugin/account",
+		base
 }
 
 // loginHTTP 设备授权专用 client：短超时、无 cookie（每请求携带 state，无会话态）。
-var loginHTTP = &http.Client{Timeout: 30 * time.Second}
+var loginHTTP = &http.Client{Timeout: 30 * time.Second, Transport: upstream.NewLoginTransport()}
 
-func commonHeaders(req *http.Request, origin string) {
-	req.Header.Set("Content-Type", "application/json")
+func loginUA(realm string) string {
+	app, v, cli := "WorkBuddy", defaultClientVersionCN, defaultCliVersionCN
+	if realm == "global" {
+		app, v, cli = "workbuddy-ai", defaultClientVersionGlobal, defaultCliVersionGlobal
+	}
+	return app + "/" + v + " " + app + "/" + v + " CLI/" + cli
+}
+
+func commonHeaders(req *http.Request, origin string, realm string) {
 	req.Header.Set("Accept", "application/json, text/plain, */*")
+	req.Header.Set("Accept-Encoding", "gzip, compress, deflate, br")
 	req.Header.Set("X-Requested-With", "XMLHttpRequest")
-	req.Header.Set("Origin", origin)
-	req.Header.Set("Referer", origin+"/")
-	req.Header.Set("User-Agent", clientUA)
+	req.Header.Set("X-Product", "SaaS")
+	req.Header.Set("User-Agent", loginUA(realm))
+	req.Header.Set("X-Client-Version", strings.Split(strings.Split(loginUA(realm), " ")[0], "/")[1])
+	req.Header.Set("X-Client-Platform", "macos")
+	req.Header.Set("X-Client-Product", map[bool]string{true: "workbuddy-ai", false: "WorkBuddy"}[realm == "global"])
+	req.Header.Set("X-Request-ID", randomHex32())
+	_ = origin
+}
+
+func randomHex32() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return fmt.Sprintf("%x", b[:])
 }
 
 // validUID 校验上游返回的 uid 是否可安全用于拼文件名。
@@ -86,11 +110,28 @@ type apiEnvelope struct {
 
 // doJSON 发一次 JSON 请求并解信封。origin 为 Origin/Referer 基础域（随 realm 切）。
 func doJSON(method, fullURL, bearer string, body io.Reader, origin string) (json.RawMessage, int, error) {
-	req, err := http.NewRequest(method, fullURL, body)
+	return doJSONRealm(method, fullURL, bearer, body, origin, "cn")
+}
+
+func doJSONRealm(method, fullURL, bearer string, body io.Reader, origin string, realm string) (json.RawMessage, int, error) {
+	return doJSONRealmTrace(method, fullURL, bearer, body, origin, realm, [32]byte{})
+}
+
+func doJSONRealmTrace(method, fullURL, bearer string, body io.Reader, origin string, realm string, trace [32]byte) (json.RawMessage, int, error) {
+	if trace == ([32]byte{}) {
+		_, _ = rand.Read(trace[:])
+	}
+	req, err := loginRequestWithTrace(method, fullURL, realm, trace)
 	if err != nil {
 		return nil, 0, err
 	}
-	commonHeaders(req, origin)
+	if body != nil {
+		req.Body = io.NopCloser(body)
+		req.ContentLength = -1
+	}
+	if method == http.MethodPost {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
@@ -99,6 +140,11 @@ func doJSON(method, fullURL, bearer string, body io.Reader, origin string) (json
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
+	bodyReader, ok := upstream.DecodeBody(resp.Header.Get("Content-Encoding"), resp.Body)
+	if ok {
+		defer bodyReader.Close()
+		resp.Body = bodyReader
+	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode >= 300 {
 		return nil, resp.StatusCode, fmt.Errorf("http_error: upstream %d", resp.StatusCode)
@@ -111,6 +157,49 @@ func doJSON(method, fullURL, bearer string, body io.Reader, origin string) (json
 		return nil, resp.StatusCode, fmt.Errorf("code=%d msg=%s", env.Code, env.Msg)
 	}
 	return env.Data, resp.StatusCode, nil
+}
+
+func deviceUUID(seed []byte) string {
+	sum := sha256.Sum256(append([]byte("login-device:"), seed...))
+	var b [16]byte
+	copy(b[:], sum[:16])
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+func doDecodedPanelLogin(req *http.Request) (*http.Response, error) {
+	resp, err := loginHTTP.Do(req)
+	if err != nil || resp == nil || resp.Body == nil {
+		return resp, err
+	}
+	body, ok := upstream.DecodeBody(resp.Header.Get("Content-Encoding"), resp.Body)
+	if !ok {
+		return resp, nil
+	}
+	resp.Body = body
+	resp.Header.Del("Content-Encoding")
+	resp.Header.Del("Content-Length")
+	resp.ContentLength = -1
+	return resp, nil
+}
+
+func loginRequestWithTrace(method, rawURL, realm string, trace [32]byte) (*http.Request, error) {
+	req, err := http.NewRequest(method, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	commonHeaders(req, rawURL, realm)
+	traceID := fmt.Sprintf("%x", trace)
+	span := fmt.Sprintf("%016x", uint64(time.Now().UnixNano()))
+	req.Header.Set("X-Request-ID", traceID)
+	req.Header.Set("X-B3-TraceId", traceID)
+	req.Header.Set("X-B3-SpanId", span)
+	req.Header.Set("X-B3-Sampled", "1")
+	req.Header.Set("X-Trace-ID", traceID)
+	req.Header.Set("traceparent", "00-"+traceID+"-"+span+"-01")
+	req.Header.Set("b3", traceID+"-"+span+"-1")
+	return req, nil
 }
 
 // loginStart 发起设备授权：POST auth/state 拿授权 URL。
@@ -127,8 +216,55 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	var trace [32]byte
+	_, _ = rand.Read(trace[:])
+	deviceID := deviceUUID(trace[:])
 	epState, _, _, origin := loginEndpoints(realm)
-	data, status, err := doJSON(http.MethodPost, epState, "", bytes.NewReader([]byte("{}")), origin)
+	var data json.RawMessage
+	status := 0
+	// auth/state carries the stable device identity added in desktop 5.13.1.
+	req, err := loginRequestWithTrace(http.MethodPost, epState, realm, trace)
+	if err == nil {
+		req.Body = io.NopCloser(bytes.NewReader([]byte("{}")))
+		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader([]byte("{}"))), nil }
+		req.ContentLength = 2
+		req.Header.Set("X-Domain", strings.TrimPrefix(origin, "https://"))
+		req.Header.Set("X-No-Authorization", "true")
+		req.Header.Set("X-No-User-Id", "true")
+		req.Header.Set("X-No-Enterprise-Id", "true")
+		req.Header.Set("X-No-Department-Info", "true")
+		req.Header.Set("X-Custom-Channel-Id", "unknown")
+		if realm != "global" {
+			req.Header.Set("X-Device-Id", deviceID)
+			req.Header.Set("X-Channel-Device-Id", deviceID)
+			req.Header.Set("X-Device-Name", url.PathEscape("MacBook Pro"))
+		}
+		if c := p.cfg.Upstream; c != nil {
+			if tok := c.ResolveDeviceTokenForLogin(); tok != "" {
+				req.Header.Set("X-Device-Token", tok)
+			}
+		}
+		resp, rerr := doDecodedPanelLogin(req)
+		if rerr != nil {
+			err = rerr
+		} else {
+			defer resp.Body.Close()
+			status = resp.StatusCode
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			if resp.StatusCode >= 300 {
+				err = fmt.Errorf("http_error: upstream %d", resp.StatusCode)
+			} else {
+				var env apiEnvelope
+				if jerr := json.Unmarshal(raw, &env); jerr != nil {
+					err = fmt.Errorf("parse failed: %w", jerr)
+				} else if env.Code != 0 {
+					err = fmt.Errorf("code=%d msg=%s", env.Code, env.Msg)
+				} else {
+					data = env.Data
+				}
+			}
+		}
+	}
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, fmt.Sprintf("auth state (upstream %d): %v", status, err))
 		return
@@ -148,7 +284,7 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 			delete(p.logins, s)
 		}
 	}
-	p.logins[st.State] = loginSession{created: time.Now(), realm: realm}
+	p.logins[st.State] = loginSession{created: time.Now(), realm: realm, trace: trace, deviceID: deviceID}
 	p.loginMu.Unlock()
 	log.Printf("panel: 发起 OAuth 添加账号 realm=%s（state=%s...）", realm, st.State[:min(8, len(st.State))])
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": st.AuthURL, "state": st.State, "realm": realm})
@@ -171,7 +307,7 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	_, epToken, epAcct, origin := loginEndpoints(sess.realm)
 
 	// auth/token 是权威登录状态端点：pending 时业务 code 非 0（"login ing"）。
-	tokRaw, _, err := doJSON(http.MethodGet, epToken+state, "", nil, origin)
+	tokRaw, _, err := doJSONRealmTrace(http.MethodGet, epToken+state, "", nil, origin, sess.realm, sess.trace)
 	if err != nil {
 		// pending / 未完成：面板前端继续轮询。
 		writeJSON(w, http.StatusOK, map[string]any{"done": false, "message": err.Error()})
@@ -182,6 +318,7 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		RefreshToken string `json:"refreshToken"`
 		ExpiresIn    int64  `json:"expiresIn"`
 		Domain       string `json:"domain"`
+		TokenType    string `json:"tokenType"`
 	}
 	if err := json.Unmarshal(tokRaw, &tok); err != nil || tok.AccessToken == "" {
 		writeJSON(w, http.StatusOK, map[string]any{"done": false, "message": "waiting for login"})
@@ -190,11 +327,19 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 
 	// 完成：取 uid/nickname（失败不阻塞，仅缺展示名）。
 	var acct struct {
-		UID          string `json:"uid"`
-		EnterpriseID string `json:"enterpriseId"`
-		Nickname     string `json:"nickname"`
+		UID                string  `json:"uid"`
+		EnterpriseID       string  `json:"enterpriseId"`
+		Nickname           string  `json:"nickname"`
+		Type               *string `json:"type"`
+		OneIDAccountID     *string `json:"oneidAccountId"`
+		IDP                *string `json:"idp"`
+		DepartmentFullName *string `json:"departmentFullName"`
 	}
-	if acctRaw, _, err := doJSON(http.MethodGet, epAcct+state, tok.AccessToken, nil, origin); err == nil {
+	acctURL := epAcct
+	if sess.realm == "global" {
+		acctURL = epAcct + "?state=" + state
+	}
+	if acctRaw, _, err := doJSONRealmTrace(http.MethodGet, acctURL, tok.AccessToken, nil, origin, sess.realm, sess.trace); err == nil {
 		_ = json.Unmarshal(acctRaw, &acct)
 	}
 	if acct.UID == "" {
@@ -223,6 +368,22 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		EnterpriseID: acct.EnterpriseID,
 		Nickname:     acct.Nickname,
 		FilePath:     filepath.Join(p.cfg.AuthDir, fmt.Sprintf("workbuddy-%s.json", acct.UID)),
+	}
+	if tok.TokenType != "" {
+		t := tok.TokenType
+		a.TokenType = &t
+	}
+	if acct.Type != nil {
+		a.AccountType = acct.Type
+	}
+	if acct.OneIDAccountID != nil {
+		a.OneIDAccountID = acct.OneIDAccountID
+	}
+	if acct.IDP != nil {
+		a.IDP = acct.IDP
+	}
+	if acct.DepartmentFullName != nil {
+		a.DepartmentFullName, a.DepartmentSet = *acct.DepartmentFullName, true
 	}
 	// global 登录：落盘 auth.realm=global（Realm() 按此判域；不写则依赖 domain 后缀回落）。
 	if sess.realm == "global" {

@@ -128,8 +128,10 @@ const loginTTL = 15 * time.Minute
 
 // loginSession 进行中的 OAuth 会话：创建时刻 + realm（cn/global，用于落盘与端点切换）。
 type loginSession struct {
-	created time.Time
-	realm   string // "cn" / "global"，缺省 cn
+	created  time.Time
+	realm    string // "cn" / "global"，缺省 cn
+	trace    [32]byte
+	deviceID string
 }
 
 // New 构建面板。
