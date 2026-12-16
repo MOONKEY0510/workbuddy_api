@@ -12,15 +12,20 @@ import (
 	"strings"
 	"time"
 
+	"github.com/linguo2625469/workbuddy2api-panel/internal/modelroute"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/prompt"
 )
 
+type Routing = modelroute.Config
+
 // Config 顶层配置。
 type Config struct {
-	Listen    string `json:"listen"`     // ":7863"
-	APIKey    string `json:"api_key"`    // 空 = 不鉴权
-	AuthDir   string `json:"auth_dir"`   // ./auths
-	StateFile string `json:"state_file"` // ./data/state.json
+	Routing
+	Policy    *modelroute.Policy `json:"-"`
+	Listen    string             `json:"listen"`     // ":7863"
+	APIKey    string             `json:"api_key"`    // 空 = 不鉴权
+	AuthDir   string             `json:"auth_dir"`   // ./auths
+	StateFile string             `json:"state_file"` // ./data/state.json
 
 	// Server 服务端请求防护参数。
 	Server struct {
@@ -421,6 +426,9 @@ func applyEnv(c *Config) {
 
 func (c *Config) normalize() error {
 	var err error
+	if c.Policy, err = modelroute.Compile(c.Routing); err != nil {
+		return err
+	}
 	if c.SoftRateDur, err = time.ParseDuration(c.Cooldown.SoftRate); err != nil {
 		return fmt.Errorf("cooldown.soft_rate: %w", err)
 	}

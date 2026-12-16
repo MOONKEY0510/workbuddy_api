@@ -1,15 +1,6 @@
-// Package keys 托管 API 密钥库：面板「Key 管理」创建 / 停用 / 删除的调用密钥。
-//
-// 与主密钥（config.json → api_key）的分工：
-//   - 主密钥：面板登录 + 全部 API；修改要动配置文件；
-//   - 托管密钥（本包）：只用于调用 /v1/*、/status，**不能**登录面板——面板端点是
-//     账号与配置管理面，只认主密钥。于是「发给客户端 / 同事的调用凭证」与「管理面
-//     凭证」彻底解耦：某一枚泄露或不再使用时撤销它即可，主密钥无需更换、其他客户端
-//     不受影响。
-//
-// 存储：与 state.json 同目录的 api_keys.json（0600，tmp + rename 原子写）。
-// 明文落盘的理由与 auths/ 一致（本机 / 私有部署），且面板需要「显示 / 复制」；
-// 面板 UI 默认掩码显示，按需展开。
+// Package keys manages client API keys. The master key in config.json still
+// controls the panel and remains unrestricted; managed keys can be limited by
+// expiry, quota, model, account group and WorkBuddy realm.
 package keys
 
 import (
@@ -21,45 +12,90 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 )
 
 const (
-	// version 存储格式版本（前向兼容留白：将来加字段不必猜格式）。
-	version = 1
-	// maxKeys 密钥数量上限：个人网关场景足够，同时兜住文件无界增长。
-	maxKeys = 50
-	// nameLimit 备注名按 rune 计的长度上限。
-	nameLimit = 40
-	// lastUsedFlushWindow 「最近使用」落盘防抖窗口：API 流量下每个请求都会刷新
-	// LastUsed，逐次落盘等于把磁盘 IO 绑到请求数上（而这是纯观测字段）。
+	version             = 1
+	maxKeys             = 50
+	nameLimit           = 64
+	noteLimit           = 300
 	lastUsedFlushWindow = 30 * time.Second
+	usageFlushWindow    = 10 * time.Second
 )
 
-// Key 单枚托管密钥。
-type Key struct {
-	ID        string    `json:"id"`         // 稳定标识（面板操作用）：随机 8 字节 hex
-	Name      string    `json:"name"`       // 备注名（如 "Claude Code"）
-	Value     string    `json:"value"`      // 密钥明文（sk-...）
-	Enabled   bool      `json:"enabled"`    // 停用后校验直接拒绝（保留记录便于复查）
-	CreatedAt time.Time `json:"created_at"` //
-	// LastUsed 最近一次成功校验时刻（零值 = 从未使用）。注意 time.Time 是结构体，
-	// omitempty 对它无效——落盘恒带该键，零值序列化为 0001-01-01T00:00:00Z；
-	// 面板视图层（panel/keyView）会把它转成空串省略。
-	LastUsed time.Time `json:"last_used"`
+var cst = time.FixedZone("CST", 8*60*60)
+
+type Limits struct {
+	Requests int64   `json:"requests,omitempty"`
+	Tokens   int64   `json:"tokens,omitempty"`
+	Credits  float64 `json:"credits,omitempty"`
 }
 
-// file 落盘结构。
+type Usage struct {
+	Requests int64   `json:"requests"`
+	Tokens   int64   `json:"tokens"`
+	Credits  float64 `json:"credits"`
+}
+
+type Key struct {
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`
+	Note           string    `json:"note,omitempty"`
+	Value          string    `json:"value"`
+	Enabled        bool      `json:"enabled"`
+	CreatedAt      time.Time `json:"created_at"`
+	LastUsed       time.Time `json:"last_used,omitempty"`
+	ExpiresAt      time.Time `json:"expires_at,omitempty"`
+	DailyLimit     Limits    `json:"daily_limit"`
+	TotalLimit     Limits    `json:"total_limit"`
+	Models         []string  `json:"models,omitempty"`
+	Groups         []string  `json:"groups,omitempty"`
+	AllowedTargets []string  `json:"allowed_targets,omitempty"`
+	DefaultTarget  string    `json:"default_target,omitempty"`
+	Used           Usage     `json:"used"`
+	Today          Usage     `json:"today"`
+	Day            string    `json:"day,omitempty"`
+}
+
+type Input struct {
+	Name           string    `json:"name"`
+	Note           string    `json:"note"`
+	Enabled        bool      `json:"enabled"`
+	ExpiresAt      time.Time `json:"expires_at"`
+	DailyLimit     Limits    `json:"daily_limit"`
+	TotalLimit     Limits    `json:"total_limit"`
+	Models         []string  `json:"models"`
+	Groups         []string  `json:"groups"`
+	AllowedTargets []string  `json:"allowed_targets"`
+	DefaultTarget  string    `json:"default_target"`
+}
+
+type Denied struct {
+	Status     int
+	Code       string
+	Message    string
+	RetryAfter time.Duration
+}
+
+func (d *Denied) Error() string {
+	if d == nil {
+		return ""
+	}
+	return d.Message
+}
+
 type file struct {
 	Version int   `json:"version"`
 	Keys    []Key `json:"keys"`
 }
 
-// Store 密钥库（并发安全）。
 type Store struct {
 	mu       sync.Mutex
 	path     string
@@ -69,140 +105,258 @@ type Store struct {
 	now      func() time.Time
 }
 
-// New 打开（或初始化）密钥库。文件不存在 = 空库（首次使用无需预建）；
-// 文件损坏 = 打 WARN 后按空库继续（不因一个观测文件挡启动），下次变更会覆盖它。
-// path 为空 = 纯内存库（测试用，变更不落盘）。
 func New(path string) *Store {
-	s := &Store{path: path, keys: []Key{}, now: time.Now}
+	s := &Store{path: path, keys: []Key{}, now: time.Now, lastSave: time.Now()}
 	s.load()
 	return s
 }
 
-// Describe 返回供启动日志透出的摘要（不含任何密钥明文）。
 func (s *Store) Describe() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.keys) == 0 {
 		return "0 枚（面板「Key 管理」可创建）"
 	}
-	on := 0
-	for _, k := range s.keys {
-		if k.Enabled {
-			on++
+	enabled := 0
+	for _, key := range s.keys {
+		if key.Enabled {
+			enabled++
 		}
 	}
-	return fmt.Sprintf("%d 枚（启用 %d）", len(s.keys), on)
+	return fmt.Sprintf("%d 枚（启用 %d）", len(s.keys), enabled)
 }
 
-// Count 返回密钥总数（含停用项）。
 func (s *Store) Count() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.keys)
 }
 
-// List 返回全部密钥的副本（创建顺序，最新在前）。副本随带明文：面板需要
-// 「显示 / 复制」完整密钥。
 func (s *Store) List() []Key {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make([]Key, len(s.keys))
 	copy(out, s.keys)
+	for i := range out {
+		out[i] = cloneKey(out[i])
+	}
 	return out
 }
 
-// Verify 校验一枚调用密钥：命中启用项则刷新 LastUsed 并返回该记录。
-//
-// 常量时间比较（两侧先 SHA-256 摘要再 ConstantTimeCompare）：长度差异被摘要吸收，
-// 不因前缀匹配长度泄露信息；且遍历全部密钥**不提前返回**，避免用响应时间标出
-// 「命中了第几枚」。
-func (s *Store) Verify(token string) (Key, bool) {
-	if strings.TrimSpace(token) == "" {
+func (s *Store) Get(id string) (Key, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	index := s.indexLocked(id)
+	if index < 0 {
 		return Key{}, false
 	}
-	sum := sha256.Sum256([]byte(token))
+	return cloneKey(s.keys[index]), true
+}
+
+func (s *Store) Verify(token string) (Key, bool) {
+	key, denied := s.Authenticate(token)
+	if denied != nil {
+		return Key{}, false
+	}
+	return key, true
+}
+
+func (s *Store) Authenticate(token string) (Key, *Denied) {
+	if strings.TrimSpace(token) == "" {
+		return Key{}, &Denied{Status: 401, Code: "invalid_api_key", Message: "missing or invalid API key"}
+	}
+	digest := sha256.Sum256([]byte(token))
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	hit := -1
 	for i := range s.keys {
-		if !s.keys[i].Enabled {
-			continue
-		}
 		want := sha256.Sum256([]byte(s.keys[i].Value))
-		if subtle.ConstantTimeCompare(sum[:], want[:]) == 1 && hit < 0 {
+		if subtle.ConstantTimeCompare(digest[:], want[:]) == 1 && hit < 0 {
 			hit = i
 		}
 	}
 	if hit < 0 {
-		return Key{}, false
+		return Key{}, &Denied{Status: 401, Code: "invalid_api_key", Message: "missing or invalid API key"}
 	}
-	s.keys[hit].LastUsed = s.now()
-	s.dirty = true
-	if s.now().Sub(s.lastSave) >= lastUsedFlushWindow {
-		s.persistLocked()
+	key := &s.keys[hit]
+	now := s.now()
+	if denied := checkKeyIdentityLocked(key, now); denied != nil {
+		return Key{}, denied
 	}
-	return s.keys[hit], true
+	key.LastUsed = now
+	s.markUsageDirtyLocked(now, lastUsedFlushWindow)
+	return cloneKey(*key), nil
 }
 
-// Create 新建一枚密钥并返回含明文的记录（面板展示 / 复制用）。
+func (s *Store) Check(id string, now time.Time) *Denied {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	index := s.indexLocked(id)
+	if index < 0 {
+		return &Denied{Status: 401, Code: "key_deleted", Message: "API key was deleted"}
+	}
+	return checkKeyLocked(&s.keys[index], now)
+}
+
+func (s *Store) Admit(id string, now time.Time) *Denied {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	index := s.indexLocked(id)
+	if index < 0 {
+		return &Denied{Status: 401, Code: "key_deleted", Message: "API key was deleted"}
+	}
+	key := &s.keys[index]
+	if denied := checkKeyLocked(key, now); denied != nil {
+		return denied
+	}
+	key.Used.Requests++
+	key.Today.Requests++
+	key.LastUsed = now
+	s.markUsageDirtyLocked(now, usageFlushWindow)
+	return nil
+}
+
+func (s *Store) RefundRequest(id string, admittedAt time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	index := s.indexLocked(id)
+	if index < 0 {
+		return
+	}
+	key := &s.keys[index]
+	if key.Used.Requests > 0 {
+		key.Used.Requests--
+	}
+	if dayKey(admittedAt) == key.Day && key.Today.Requests > 0 {
+		key.Today.Requests--
+	}
+	s.markUsageDirtyLocked(s.now(), usageFlushWindow)
+}
+
+func (s *Store) Record(id string, tokens int64, credits float64, hasCredit bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	index := s.indexLocked(id)
+	if index < 0 {
+		return
+	}
+	now := s.now()
+	key := &s.keys[index]
+	ensureTodayLocked(key, now)
+	if tokens > 0 {
+		key.Used.Tokens += tokens
+		key.Today.Tokens += tokens
+	}
+	if hasCredit && !math.IsNaN(credits) && !math.IsInf(credits, 0) && credits > 0 {
+		key.Used.Credits = normalizeCredits(key.Used.Credits + credits)
+		key.Today.Credits = normalizeCredits(key.Today.Credits + credits)
+	}
+	s.markUsageDirtyLocked(now, usageFlushWindow)
+}
+
 func (s *Store) Create(name string) (Key, error) {
+	return s.CreateInput(Input{Name: name, Enabled: true})
+}
+
+func (s *Store) CreateInput(input Input) (Key, error) {
+	input, err := normalizeInput(input)
+	if err != nil {
+		return Key{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.keys) >= maxKeys {
 		return Key{}, fmt.Errorf("密钥数量已达上限 %d，请先删除不再使用的密钥", maxKeys)
 	}
 	idRaw := make([]byte, 8)
+	valueRaw := make([]byte, 24)
 	if _, err := rand.Read(idRaw); err != nil {
 		return Key{}, fmt.Errorf("gen key id: %w", err)
 	}
-	valRaw := make([]byte, 24)
-	if _, err := rand.Read(valRaw); err != nil {
+	if _, err := rand.Read(valueRaw); err != nil {
 		return Key{}, fmt.Errorf("gen key value: %w", err)
 	}
-	k := Key{
-		ID:        hex.EncodeToString(idRaw),
-		Name:      cleanName(name),
-		Value:     "sk-" + base64.RawURLEncoding.EncodeToString(valRaw),
-		Enabled:   true,
-		CreatedAt: s.now(),
+	now := s.now()
+	key := Key{
+		ID: hex.EncodeToString(idRaw), Name: input.Name, Note: input.Note,
+		Value:   "sk-" + base64.RawURLEncoding.EncodeToString(valueRaw),
+		Enabled: input.Enabled, CreatedAt: now, ExpiresAt: input.ExpiresAt,
+		DailyLimit: input.DailyLimit, TotalLimit: input.TotalLimit,
+		Models: input.Models, Groups: input.Groups,
+		AllowedTargets: input.AllowedTargets, DefaultTarget: input.DefaultTarget,
+		Day: dayKey(now),
 	}
-	s.keys = append([]Key{k}, s.keys...) // 最新在前（与 List 展示顺序一致）
+	s.keys = append([]Key{key}, s.keys...)
 	s.persistLocked()
-	return k, nil
+	return cloneKey(key), nil
 }
 
-// Update 更新备注名与启停状态（面板保存整行）；id 不存在返回 false。
 func (s *Store) Update(id, name string, enabled bool) (Key, bool) {
+	current, ok := s.Get(id)
+	if !ok {
+		return Key{}, false
+	}
+	input := InputFromKey(current)
+	input.Name = name
+	input.Enabled = enabled
+	key, err := s.UpdateInput(id, input)
+	return key, err == nil
+}
+
+func (s *Store) UpdateInput(id string, input Input) (Key, error) {
+	input, err := normalizeInput(input)
+	if err != nil {
+		return Key{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i := range s.keys {
-		if s.keys[i].ID != id {
-			continue
-		}
-		s.keys[i].Name = cleanName(name)
-		s.keys[i].Enabled = enabled
-		s.persistLocked()
-		return s.keys[i], true
+	index := s.indexLocked(id)
+	if index < 0 {
+		return Key{}, os.ErrNotExist
 	}
-	return Key{}, false
+	key := &s.keys[index]
+	key.Name = input.Name
+	key.Note = input.Note
+	key.Enabled = input.Enabled
+	key.ExpiresAt = input.ExpiresAt
+	key.DailyLimit = input.DailyLimit
+	key.TotalLimit = input.TotalLimit
+	key.Models = input.Models
+	key.Groups = input.Groups
+	key.AllowedTargets = input.AllowedTargets
+	key.DefaultTarget = input.DefaultTarget
+	s.persistLocked()
+	return cloneKey(*key), nil
 }
 
-// Remove 删除一枚密钥（立即失效）；id 不存在返回 false。
+func (s *Store) Regenerate(id string) (Key, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	index := s.indexLocked(id)
+	if index < 0 {
+		return Key{}, os.ErrNotExist
+	}
+	raw := make([]byte, 24)
+	if _, err := rand.Read(raw); err != nil {
+		return Key{}, err
+	}
+	s.keys[index].Value = "sk-" + base64.RawURLEncoding.EncodeToString(raw)
+	s.persistLocked()
+	return cloneKey(s.keys[index]), nil
+}
+
 func (s *Store) Remove(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i := range s.keys {
-		if s.keys[i].ID != id {
-			continue
-		}
-		s.keys = append(s.keys[:i], s.keys[i+1:]...)
-		s.persistLocked()
-		return true
+	index := s.indexLocked(id)
+	if index < 0 {
+		return false
 	}
-	return false
+	s.keys = slices.Delete(s.keys, index, index+1)
+	s.persistLocked()
+	return true
 }
 
-// Flush 立即落盘（进程退出前调用；无变更时空操作）。
 func (s *Store) Flush() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -216,7 +370,45 @@ func (s *Store) Flush() error {
 	return nil
 }
 
-// load 读取落盘状态（调用方为 New，无并发）。
+func (k Key) AllowsModel(model string) bool {
+	if len(k.Models) == 0 {
+		return true
+	}
+	model = strings.ToLower(strings.TrimSpace(model))
+	for _, pattern := range k.Models {
+		pattern = strings.ToLower(strings.TrimSpace(pattern))
+		if wildcardMatch(pattern, model) {
+			return true
+		}
+		if strings.HasPrefix(pattern, "global:") || strings.HasPrefix(pattern, "cn:") {
+			if wildcardMatch(pattern[strings.IndexByte(pattern, ':')+1:], model) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (k Key) AllowsTarget(target string) bool {
+	if len(k.AllowedTargets) == 0 {
+		return true
+	}
+	return slices.Contains(k.AllowedTargets, target)
+}
+
+func (k Key) Expired(now time.Time) bool {
+	return !k.ExpiresAt.IsZero() && !now.Before(k.ExpiresAt)
+}
+
+func InputFromKey(key Key) Input {
+	return Input{
+		Name: key.Name, Note: key.Note, Enabled: key.Enabled, ExpiresAt: key.ExpiresAt,
+		DailyLimit: key.DailyLimit, TotalLimit: key.TotalLimit,
+		Models: slices.Clone(key.Models), Groups: slices.Clone(key.Groups),
+		AllowedTargets: slices.Clone(key.AllowedTargets), DefaultTarget: key.DefaultTarget,
+	}
+}
+
 func (s *Store) load() {
 	if s.path == "" {
 		return
@@ -228,25 +420,114 @@ func (s *Store) load() {
 		}
 		return
 	}
-	var f file
-	if err := json.Unmarshal(raw, &f); err != nil {
-		log.Printf("WARN: [keys] 解析 %s 失败（按空库继续，下次变更会覆盖该文件）: %v", s.path, err)
+	var document file
+	if err := json.Unmarshal(raw, &document); err != nil {
+		log.Printf("WARN: [keys] 解析 %s 失败（按空库继续）: %v", s.path, err)
 		return
 	}
-	seen := make(map[string]bool, len(f.Keys))
-	for _, k := range f.Keys {
-		k.Name = cleanName(k.Name)
-		// 防御：缺关键字段 / ID 重复的脏记录丢弃（避免同 ID 无法定位）。
-		if k.ID == "" || strings.TrimSpace(k.Value) == "" || seen[k.ID] {
+	seen := map[string]bool{}
+	for _, key := range document.Keys {
+		key.Name = cleanName(key.Name)
+		if key.ID == "" || strings.TrimSpace(key.Value) == "" || seen[key.ID] {
 			continue
 		}
-		seen[k.ID] = true
-		s.keys = append(s.keys, k)
+		seen[key.ID] = true
+		s.keys = append(s.keys, normalizeLoadedKey(key))
 	}
 	s.lastSave = s.now()
 }
 
-// saveLocked 原子落盘（调用方持锁）。path 为空 = 纯内存，直接清脏标记。
+func normalizeLoadedKey(key Key) Key {
+	key.Models = normalizeList(key.Models, 100, 128)
+	key.Groups = normalizeList(key.Groups, 50, 64)
+	key.AllowedTargets = normalizeTargets(key.AllowedTargets)
+	if !validTarget(key.DefaultTarget) || (len(key.AllowedTargets) > 0 && !slices.Contains(key.AllowedTargets, key.DefaultTarget)) {
+		key.DefaultTarget = ""
+	}
+	key.Used = normalizeUsage(key.Used)
+	key.Today = normalizeUsage(key.Today)
+	return key
+}
+
+func normalizeInput(input Input) (Input, error) {
+	input.Name = cleanName(input.Name)
+	input.Note = cleanNote(input.Note)
+	input.Models = normalizeList(input.Models, 100, 128)
+	input.Groups = normalizeList(input.Groups, 50, 64)
+	input.AllowedTargets = normalizeTargets(input.AllowedTargets)
+	input.DefaultTarget = strings.TrimSpace(input.DefaultTarget)
+	if !validTarget(input.DefaultTarget) {
+		return Input{}, fmt.Errorf("default_target 仅支持 workbuddy:cn 或 workbuddy:global")
+	}
+	if input.DefaultTarget != "" && len(input.AllowedTargets) > 0 && !slices.Contains(input.AllowedTargets, input.DefaultTarget) {
+		return Input{}, fmt.Errorf("default_target 必须包含在 allowed_targets 中")
+	}
+	for name, limits := range map[string]Limits{"daily_limit": input.DailyLimit, "total_limit": input.TotalLimit} {
+		if limits.Requests < 0 || limits.Tokens < 0 || limits.Credits < 0 ||
+			math.IsNaN(limits.Credits) || math.IsInf(limits.Credits, 0) {
+			return Input{}, fmt.Errorf("%s 不能为负数", name)
+		}
+	}
+	return input, nil
+}
+
+func checkKeyLocked(key *Key, now time.Time) *Denied {
+	if denied := checkKeyIdentityLocked(key, now); denied != nil {
+		return denied
+	}
+	if denied := quotaDenied(key.TotalLimit, key.Used, 0); denied != nil {
+		denied.Code = "key_quota_exceeded"
+		denied.Message = "API key total quota exceeded: " + denied.Message
+		return denied
+	}
+	if denied := quotaDenied(key.DailyLimit, key.Today, retryAfterMidnight(now)); denied != nil {
+		denied.Code = "key_quota_exceeded"
+		denied.Message = "API key daily quota exceeded: " + denied.Message
+		return denied
+	}
+	return nil
+}
+
+func checkKeyIdentityLocked(key *Key, now time.Time) *Denied {
+	if !key.Enabled {
+		return &Denied{Status: 401, Code: "key_disabled", Message: "API key is disabled"}
+	}
+	if key.Expired(now) {
+		return &Denied{Status: 401, Code: "key_expired", Message: "API key has expired"}
+	}
+	ensureTodayLocked(key, now)
+	return nil
+}
+
+func quotaDenied(limits Limits, used Usage, retryAfter time.Duration) *Denied {
+	if limits.Requests > 0 && used.Requests >= limits.Requests {
+		return &Denied{Status: 429, Message: "requests limit reached", RetryAfter: retryAfter}
+	}
+	if limits.Tokens > 0 && used.Tokens >= limits.Tokens {
+		return &Denied{Status: 429, Message: "token limit reached", RetryAfter: retryAfter}
+	}
+	if limits.Credits > 0 && used.Credits >= limits.Credits {
+		return &Denied{Status: 429, Message: "credit limit reached", RetryAfter: retryAfter}
+	}
+	return nil
+}
+
+func ensureTodayLocked(key *Key, now time.Time) {
+	today := dayKey(now)
+	if key.Day == today {
+		return
+	}
+	key.Day = today
+	key.Today = Usage{}
+}
+
+func (s *Store) markUsageDirtyLocked(now time.Time, window time.Duration) {
+	s.dirty = true
+	if now.Sub(s.lastSave) >= window {
+		s.persistLocked()
+	}
+}
+
 func (s *Store) saveLocked() error {
 	if s.path == "" {
 		s.dirty = false
@@ -273,22 +554,133 @@ func (s *Store) saveLocked() error {
 	return nil
 }
 
-// persistLocked 落盘并记录失败（调用方持锁）。落盘失败不阻断内存变更——进程内
-// 立即生效，但重启后会丢，故用 ERR 让运维可见；dirty 保持为真，Flush 会重试。
 func (s *Store) persistLocked() {
 	if err := s.saveLocked(); err != nil {
 		log.Printf("ERR: [keys] 落盘 %s 失败（进程内已生效，重启会丢）: %v", s.path, err)
 	}
 }
 
-// cleanName 归一化备注名：trim；空则给默认名；按 rune 截断到上限。
+func (s *Store) indexLocked(id string) int {
+	for i := range s.keys {
+		if s.keys[i].ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func cloneKey(key Key) Key {
+	key.Models = slices.Clone(key.Models)
+	key.Groups = slices.Clone(key.Groups)
+	key.AllowedTargets = slices.Clone(key.AllowedTargets)
+	return key
+}
+
 func cleanName(name string) string {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return "未命名"
 	}
-	if r := []rune(name); len(r) > nameLimit {
-		name = string(r[:nameLimit])
+	runes := []rune(name)
+	if len(runes) > nameLimit {
+		name = string(runes[:nameLimit])
 	}
 	return name
+}
+
+func cleanNote(note string) string {
+	runes := []rune(strings.TrimSpace(note))
+	if len(runes) > noteLimit {
+		runes = runes[:noteLimit]
+	}
+	return string(runes)
+}
+
+func normalizeList(values []string, maxItems, maxLen int) []string {
+	out := make([]string, 0, len(values))
+	seen := map[string]bool{}
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" || len([]rune(value)) > maxLen {
+			continue
+		}
+		key := strings.ToLower(value)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, value)
+		if len(out) == maxItems {
+			break
+		}
+	}
+	return out
+}
+
+func normalizeTargets(values []string) []string {
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if validTarget(value) && value != "" && !slices.Contains(out, value) {
+			out = append(out, value)
+		}
+	}
+	return out
+}
+
+func validTarget(value string) bool {
+	return value == "" || value == "workbuddy:cn" || value == "workbuddy:global"
+}
+
+func normalizeUsage(usage Usage) Usage {
+	if usage.Requests < 0 {
+		usage.Requests = 0
+	}
+	if usage.Tokens < 0 {
+		usage.Tokens = 0
+	}
+	usage.Credits = normalizeCredits(usage.Credits)
+	return usage
+}
+
+func normalizeCredits(value float64) float64 {
+	if value < 0 || math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0
+	}
+	return math.Round(value*1e6) / 1e6
+}
+
+func dayKey(now time.Time) string {
+	return now.In(cst).Format("2006-01-02")
+}
+
+func retryAfterMidnight(now time.Time) time.Duration {
+	local := now.In(cst)
+	next := time.Date(local.Year(), local.Month(), local.Day()+1, 0, 0, 0, 0, cst)
+	return next.Sub(local)
+}
+
+func wildcardMatch(pattern, value string) bool {
+	if pattern == "*" {
+		return true
+	}
+	parts := strings.Split(pattern, "*")
+	position := 0
+	for i, part := range parts {
+		if part == "" {
+			continue
+		}
+		index := strings.Index(value[position:], part)
+		if index < 0 {
+			return false
+		}
+		if i == 0 && index != 0 {
+			return false
+		}
+		position += index + len(part)
+	}
+	if !strings.HasSuffix(pattern, "*") && parts[len(parts)-1] != "" && position != len(value) {
+		return false
+	}
+	return true
 }

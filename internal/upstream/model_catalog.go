@@ -186,6 +186,17 @@ func modelCatalogGet(model string) (ModelCapEntry, bool) {
 	return catalogState.get(model)
 }
 
+// ModelCatalogKnown reports whether a model is in the built-in knowledge table
+// or local model.json cache. It is used for routing decisions when the dynamic
+// catalog cannot be fetched.
+func ModelCatalogKnown(model string) bool {
+	if _, ok := contextCapFallback[model]; ok {
+		return true
+	}
+	_, ok := modelCatalogGet(model)
+	return ok
+}
+
 // modelCatalogPut 第 4 级写入：models.dev 拉到的值落缓存（含落盘）。
 func modelCatalogPut(model string, context, maxOutput int64) {
 	modelCatalogPutSourced(model, context, maxOutput, "modelsdev")

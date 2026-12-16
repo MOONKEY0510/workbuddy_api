@@ -173,11 +173,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !h.authorize(r) {
-			writeOpenAIError(w, http.StatusUnauthorized, "invalid_api_key", "missing or invalid API key")
+		principal, denied, ok := h.authenticateToken(httpauth.BearerToken(r))
+		if !ok {
+			if denied != nil {
+				writeOpenAIError(w, denied.Status, denied.Code, denied.Message)
+			} else {
+				writeOpenAIError(w, http.StatusUnauthorized, "invalid_api_key", "missing or invalid API key")
+			}
 			return
 		}
-		next(w, r)
+		next(w, r.WithContext(withPrincipal(r.Context(), principal)))
 	}
 }
 
@@ -185,13 +190,7 @@ func (h *Handler) withAuth(next http.HandlerFunc) http.HandlerFunc {
 // （internal/keys，面板「Key 管理」维护）均可通过。
 // 主密钥为空 = 不鉴权（既有语义），此时托管密钥无意义（一切请求直接放行）。
 func (h *Handler) authorize(r *http.Request) bool {
-	if httpauth.VerifyBearer(r, h.loadLive().APIKey) {
-		return true
-	}
-	if h.cfg.Keys == nil {
-		return false
-	}
-	_, ok := h.cfg.Keys.Verify(httpauth.BearerToken(r))
+	_, _, ok := h.authenticateToken(httpauth.BearerToken(r))
 	return ok
 }
 
@@ -286,9 +285,25 @@ const (
 // models 返回模型列表：纯动态（缓存 10min），失败/无号返回空列表（无静态兜底——
 // 拉不出目录即意味着上游不可用，假名单只会让客户端选到 11102 的模型）。
 func (h *Handler) models(w http.ResponseWriter, r *http.Request) {
+	principal := principalFrom(r.Context())
+	rows := h.modelList()
+	if principal.KeyID != "" && h.cfg.Keys != nil {
+		if key, ok := h.cfg.Keys.Get(principal.KeyID); ok {
+			filtered := rows[:0]
+			for _, row := range rows {
+				id, _ := row["id"].(string)
+				realm, bare := resolveModel(id)
+				if !key.AllowsTarget("workbuddy:"+realm) || !key.AllowsModel(bare) {
+					continue
+				}
+				filtered = append(filtered, row)
+			}
+			rows = filtered
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"object": "list",
-		"data":   h.modelList(),
+		"data":   rows,
 	})
 }
 
@@ -338,6 +353,7 @@ func applyModelInfoFields(entry map[string]any, mi upstream.ModelInfo) map[strin
 	}
 	if mi.SupportsImages {
 		entry["supports_images"] = true // 多模态能力透出
+		entry["modalities"] = map[string][]string{"input": {"text", "image"}}
 	}
 	if mi.SupportsReasoning {
 		entry["supports_reasoning"] = true
@@ -394,6 +410,9 @@ func (h *Handler) modelList() []map[string]any {
 			if def != "" {
 				entry["reasoning_default_effort"] = def
 			}
+			if levels := compatibleReasoningLevels(efforts); len(levels) > 0 {
+				entry["supported_reasoning_levels"] = levels
+			}
 		}
 		out = append(out, entry)
 	}
@@ -433,8 +452,33 @@ func (h *Handler) modelList() []map[string]any {
 				if def != "" {
 					entry["reasoning_default_effort"] = def
 				}
+				if levels := compatibleReasoningLevels(efforts); len(levels) > 0 {
+					entry["supported_reasoning_levels"] = levels
+				}
 			}
 			out = append(out, entry)
+		}
+	}
+	return h.routeCatalog(out)
+}
+
+func (h *Handler) routeCatalog(rows []map[string]any) []map[string]any {
+	return h.loadLive().Routing.Catalog(rows)
+}
+
+func (h *Handler) writeRouteUnavailable(w http.ResponseWriter, r *http.Request) {
+	status, code, msg := routeErrorResponse()
+	writeProtoError(w, r, status, code, msg)
+}
+
+func compatibleReasoningLevels(efforts []string) []string {
+	out := make([]string, 0, len(efforts))
+	for _, effort := range efforts {
+		switch strings.ToLower(strings.TrimSpace(effort)) {
+		case "", "off", "none":
+			continue
+		default:
+			out = append(out, effort)
 		}
 	}
 	return out
@@ -550,6 +594,33 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.Unmarshal(body, &peek)
 
+	targets, _ := h.routeModel(r.Context(), peek.Model)
+	if len(targets) == 0 {
+		h.writeRouteUnavailable(w, r)
+		return
+	}
+	targets = h.keyAllowedTargets(r.Context(), targets, peek.Model)
+	if len(targets) == 0 {
+		writeKeyDenied(w, &keys.Denied{Status: http.StatusForbidden, Code: "key_model_not_allowed", Message: "this API key is not allowed to use the requested model or realm"})
+		return
+	}
+	keyCtx, quota, denied := h.beginKeyRequest(r.Context(), targets, peek.Model)
+	if denied != nil {
+		writeKeyDenied(w, denied)
+		return
+	}
+	if quota != nil {
+		defer quota.settle()
+	}
+	r = r.WithContext(keyCtx)
+	if len(targets) > 1 {
+		h.dispatchRoutedCandidates(w, r, body, peek.Stream, targets)
+		return
+	}
+	r = r.WithContext(withRoutedTargets(r.Context(), targets))
+	peek.Model = targets[0]
+	body = rewriteModel(body, peek.Model)
+
 	// realm 前缀解析（D6）：model 名可能带 "[realm:]" 前缀。剥出 realm + bareModel，
 	// bareModel 用于选号/粘性/出站 body 重写（前缀是网关侧路由协议，上游只认裸名）。
 	// 裸名 → ("cn", 原串)，CN 现状零回归。
@@ -560,6 +631,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	defer st.done()
 
 	tried := map[string]bool{}
+	for uid := range h.cfg.Pool.UIDsOutsideGroups(h.keyAccountScope(r.Context())) {
+		tried[uid] = true
+	}
 	var lastErr error
 
 	// 会话粘性：从请求体提取会话键并解析绑定号（找不到/无效则 stickyUID 为空，走普通轮换）。
@@ -570,7 +644,8 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	if h.cfg.Session != nil && sessKey != "" {
 		// 按模型解析：绑定号在**当前模型**被 6004 限额时视为不可用 → 重新分配，
 		// 而不是钉在限额号上反复失败（"限额后换不动号"的正解）。
-		if uid, ok := h.cfg.Session.ResolveForModel(sessKey, peek.Model); ok {
+		if uid, ok := h.cfg.Session.ResolveForModel(sessKey, peek.Model); ok &&
+			h.cfg.Pool.AccountInGroups(uid, h.keyAccountScope(r.Context())) {
 			stickyUID = uid
 		}
 	}
@@ -683,6 +758,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				Nick:             nick,
 				Realm:            realm,
 				Model:            delta.Model,
+				APIKey:           h.keyCallsLabel(r.Context()),
 				OK:               success,
 				LatencyMs:        delta.LatencyMs,
 				PromptTokens:     delta.PromptTokens,
@@ -700,6 +776,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				entry.Err = fail.Err
 			}
 			h.cfg.Calls.Add(entry)
+		}
+		if success {
+			h.recordKeyUsage(r.Context(), delta, credit, hasCredit)
 		}
 	}
 

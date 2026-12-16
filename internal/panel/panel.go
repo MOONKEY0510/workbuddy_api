@@ -76,10 +76,11 @@ type Config struct {
 // Panel 管理面板 handler。挂载方式：外层 mux Handle("/panel/", panel)，
 // 本 mux 的 pattern 均带 /panel 前缀（外层不做前缀剥离）。
 type Panel struct {
-	cfg     Config
-	mux     *http.ServeMux
-	started time.Time
-	logs    *Ring
+	configMu sync.Mutex // 配置页和模型页的部分更新必须串行合并落盘。
+	cfg      Config
+	mux      *http.ServeMux
+	started  time.Time
+	logs     *Ring
 
 	// logins 进行中的 OAuth 设备授权会话（state → 会话信息）。
 	// poll 成功或超时（loginTTL）后剔除；面板常驻进程，容量天然有界。
@@ -160,6 +161,7 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("GET /panel/api/overview", p.withAuth(p.overview))
 	p.mux.HandleFunc("GET /panel/api/logs", p.withAuth(p.logsHandler))
 	p.mux.HandleFunc("GET /panel/api/models", p.withAuth(p.models))
+	p.mux.HandleFunc("GET /panel/api/routing", p.withAuth(p.routing))
 	p.mux.HandleFunc("POST /panel/api/login/start", p.withAuth(p.loginStart))
 	p.mux.HandleFunc("GET /panel/api/login/poll", p.withAuth(p.loginPoll))
 	p.mux.HandleFunc("GET /panel/api/login/regions", p.withAuth(p.loginRegions))
@@ -199,6 +201,7 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("GET /panel/api/keys", p.withAuth(p.keysList))
 	p.mux.HandleFunc("POST /panel/api/keys", p.withAuth(p.keysCreate))
 	p.mux.HandleFunc("POST /panel/api/keys/{id}/update", p.withAuth(p.keyUpdate))
+	p.mux.HandleFunc("POST /panel/api/keys/{id}/regenerate", p.withAuth(p.keyRegenerate))
 	p.mux.HandleFunc("POST /panel/api/keys/{id}/remove", p.withAuth(p.keyRemove))
 	p.mux.HandleFunc("GET /panel/api/groups", p.withAuth(p.groupsList))
 	p.mux.HandleFunc("POST /panel/api/groups", p.withAuth(p.groupCreate))
@@ -318,7 +321,12 @@ func (p *Panel) models(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, "没有可用账号：请先在面板添加账号再查询")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "models": out})
+	policy := p.cfg.Live.Load().Routing
+	for _, m := range out {
+		id, _ := m["id"].(string)
+		m["hidden"] = !policy.Visible(id)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "models": out, "warnings": fetchErrs})
 }
 
 // panelModelEntry 构造单个模型条目（两域共用）：id 带 realm 前缀（调用值即显示值），

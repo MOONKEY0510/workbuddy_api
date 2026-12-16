@@ -15,14 +15,15 @@ import (
 
 // Entry 一次账号尝试的明细（与 usage.Delta 同源，在 recordAttempt 汇聚点写入）。
 type Entry struct {
-	Seq    int64  `json:"seq"`              // 单调递增，前端据此判断新旧
-	T      string `json:"t"`                // RFC3339（本地时区）
-	UID    string `json:"uid"`              // 脱敏由面板侧做，这里保留全 uid 便于对照日志
-	Nick   string `json:"nick,omitempty"`   // 昵称（无则前端退回 uid 前 8 位）
-	Realm  string `json:"realm"`            // cn / global
-	Model  string `json:"model"`            // 裸模型名
-	OK     bool   `json:"ok"`               // 本次尝试是否成功（与用量视图同口径：不由"有没有 usage"推出）
-	Status int    `json:"status,omitempty"` // HTTP 状态；0 = 未知（未走到最终分支）
+	Seq    int64  `json:"seq"`               // 单调递增，前端据此判断新旧
+	T      string `json:"t"`                 // RFC3339（本地时区）
+	UID    string `json:"uid"`               // 脱敏由面板侧做，这里保留全 uid 便于对照日志
+	Nick   string `json:"nick,omitempty"`    // 昵称（无则前端退回 uid 前 8 位）
+	Realm  string `json:"realm"`             // cn / global
+	Model  string `json:"model"`             // 裸模型名
+	APIKey string `json:"api_key,omitempty"` // 客户端密钥名；管理员为空或“管理员”
+	OK     bool   `json:"ok"`                // 本次尝试是否成功（与用量视图同口径：不由"有没有 usage"推出）
+	Status int    `json:"status,omitempty"`  // HTTP 状态；0 = 未知（未走到最终分支）
 
 	LatencyMs int64 `json:"latency_ms"`
 

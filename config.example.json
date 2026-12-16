@@ -3,6 +3,11 @@
   "api_key": "test_key",
   "auth_dir": "./auths",
   "state_file": "./data/state.json",
+  "model_routes": [],
+  "models": {
+    "hidden": [],
+    "blocked": []
+  },
   "server": {
     "max_body_mb": 128
   },

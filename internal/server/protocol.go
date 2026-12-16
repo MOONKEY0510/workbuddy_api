@@ -14,8 +14,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/convert"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/httpauth"
@@ -54,18 +56,20 @@ func protoToken(r *http.Request) string {
 func (h *Handler) withAuthAny(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		tok := protoToken(r)
-		ok := false
-		if master := h.loadLive().APIKey; master == "" || httpauth.VerifyToken(master, tok) {
-			ok = true
-		} else if h.cfg.Keys != nil {
-			_, ok = h.cfg.Keys.Verify(tok)
-		}
+		principal, denied, ok := h.authenticateToken(tok)
 		if !ok {
+			if denied != nil && denied.Code != "invalid_api_key" {
+				if denied.RetryAfter > 0 {
+					w.Header().Set("Retry-After", strconv.Itoa(int((denied.RetryAfter+time.Second-1)/time.Second)))
+				}
+				writeProtoError(w, r, denied.Status, denied.Code, denied.Message)
+				return
+			}
 			// 错误体按协议形状返回，客户端 SDK 才能正确识别鉴权失败。
 			writeProtoAuthError(w, r)
 			return
 		}
-		next(w, r)
+		next(w, r.WithContext(withPrincipal(r.Context(), principal)))
 	}
 }
 
