@@ -75,7 +75,7 @@ func (p *Panel) tasksScanAll(w http.ResponseWriter, r *http.Request) {
 			if a.IsGlobal() {
 				return
 			}
-			if tasks, err := p.cfg.Upstream.ListTasks(a); err != nil {
+			if tasks, err := p.listTasksWithRetry(a); err != nil {
 				it.GrowthErr = err.Error()
 			} else {
 				for _, t := range tasks {
@@ -87,7 +87,7 @@ func (p *Panel) tasksScanAll(w http.ResponseWriter, r *http.Request) {
 			// 小程序口径任务（school_season 校园日 / Sequential_Tasks_1 小程序首对话）
 			// 仅在 mp 头列表下发，与默认口径不重叠——合并进待办列表；mp 列表失败
 			// 静默（无 mp 任务的部署/活动结束时零影响）。
-			if mpTasks, err := p.cfg.Upstream.ListTasksMP(a); err == nil {
+			if mpTasks, err := p.listTasksMPWithRetry(a); err == nil {
 				seen := map[string]bool{}
 				for _, t := range it.Growth {
 					seen[t.TaskCode] = true
@@ -212,7 +212,7 @@ func (p *Panel) startGrowthQueue(concurrency int, growth bool) (started bool, to
 				return
 			}
 			if growth {
-				if tasks, err := p.cfg.Upstream.ListTasks(a); err == nil {
+				if tasks, err := p.listTasksWithRetry(a); err == nil {
 					for _, t := range tasks {
 						if growthPending(t) {
 							one.grow = append(one.grow, t)
@@ -221,7 +221,7 @@ func (p *Panel) startGrowthQueue(concurrency int, growth bool) (started bool, to
 					// 合并小程序口径待办（与 tasksScanAll 同口径：mp 列表是默认口径
 					// 超集，按 code 去重；失败静默）。此前此处漏合并——扫描显示
 					// mp 待办而队列报"无可执行待办"。
-					if mpTasks, mpErr := p.cfg.Upstream.ListTasksMP(a); mpErr == nil {
+					if mpTasks, mpErr := p.listTasksMPWithRetry(a); mpErr == nil {
 						seen := map[string]bool{}
 						for _, t := range one.grow {
 							seen[t.TaskCode] = true
@@ -374,7 +374,7 @@ func (p *Panel) queueSet(q *queueState, uid string, fn func(*queueItem)) {
 
 // acceptPendingTasks 批量接受该账号未接受的任务，返回接受的个数（失败返回 0 不阻塞）。
 func (p *Panel) acceptPendingTasks(a *auth.Auth) int {
-	tasks, err := p.cfg.Upstream.ListTasks(a)
+	tasks, err := p.listTasksWithRetry(a)
 	if err != nil {
 		return 0
 	}

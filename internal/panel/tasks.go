@@ -33,14 +33,14 @@ func (p *Panel) accountTasks(w http.ResponseWriter, r *http.Request) {
 	if a == nil {
 		return
 	}
-	tasks, err := p.cfg.Upstream.ListTasks(a)
+	tasks, err := p.listTasksWithRetry(a)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, "list tasks: "+err.Error())
 		return
 	}
 	// 合并小程序口径任务（school_season / Sequential_Tasks_1 等仅在 mp 头列表下发）。
 	// mp 列表是默认口径的超集（实测含常规任务），按 task_code 去重；失败静默。
-	if mpTasks, mpErr := p.cfg.Upstream.ListTasksMP(a); mpErr == nil {
+	if mpTasks, mpErr := p.listTasksMPWithRetry(a); mpErr == nil {
 		seen := map[string]bool{}
 		for _, t := range tasks {
 			seen[t.TaskCode] = true
@@ -89,7 +89,7 @@ func (p *Panel) taskAcceptAll(w http.ResponseWriter, r *http.Request) {
 	if a == nil {
 		return
 	}
-	tasks, err := p.cfg.Upstream.ListTasks(a)
+	tasks, err := p.listTasksWithRetry(a)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, "list tasks: "+err.Error())
 		return
@@ -123,7 +123,7 @@ func (p *Panel) taskAcceptAll(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(acceptBatchGap) // 批间节流（对齐脚本 1.05s 口径）
 	}
 	// 小程序口径任务单独批量接受（默认列表不含 mp 码，accept 也要求 mp 头）。
-	if mpTasks, mpErr := p.cfg.Upstream.ListTasksMP(a); mpErr == nil {
+	if mpTasks, mpErr := p.listTasksMPWithRetry(a); mpErr == nil {
 		var mpCodes []string
 		for _, t := range mpTasks {
 			if t.Claimed || t.Locked || t.AcceptStatus == "accepted" || t.AcceptStatus == "completed" {

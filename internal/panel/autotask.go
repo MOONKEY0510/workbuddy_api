@@ -24,6 +24,7 @@ package panel
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -173,6 +174,36 @@ var autoActions = []autoAction{
 		Desc:     "体验灵感功能（预留，疑 PC 口径 +500c+5e）：accept → 灵感事件组（PC+mp 双形态）→ 领奖（判据待解锁验证）",
 		run:      runSequentialPlaybook,
 	},
+	{
+		TaskCode: "expert_use_bowangwang",
+		Desc:     "体验「直播电商教练」：指定专家召唤+真实对话+使用链（2026-11 新版活动任务）",
+		Attempt:  true,
+		run:      campaignExpertAction("ex_WZY136wV5aMt", "直播电商教练"),
+	},
+	{
+		TaskCode: "expert_use_douyinyin",
+		Desc:     "体验「抖音策略师」：指定专家召唤+真实对话+使用链（2026-11 新版活动任务）",
+		Attempt:  true,
+		run:      campaignExpertAction("ex_FbY5nlWTqDod", "抖音策略师"),
+	},
+	{
+		TaskCode: "expert_use_maidehao",
+		Desc:     "体验「中国电商运营专家」：指定专家召唤+真实对话+使用链（2026-11 新版活动任务）",
+		Attempt:  true,
+		run:      campaignExpertAction("ex_GDl31WahyIH0", "中国电商运营专家"),
+	},
+	{
+		TaskCode: "expert_use_shangjia_xuanchuan",
+		Desc:     "体验「商家宣传页与海报设计师」：指定专家召唤+真实对话+使用链（2026-11 新版活动任务）",
+		Attempt:  true,
+		run:      campaignExpertAction("ex_Weo3x2EZuSDm", "商家宣传页与海报设计师"),
+	},
+	{
+		TaskCode: "WorkBuddy_Valorant",
+		Desc:     "体验「无畏契约拼豆专家」：指定专家召唤+真实对话+使用链（限时活动，11-13 截止）",
+		Attempt:  true,
+		run:      campaignExpertAction("ex_xQHHD1u5Jkua", "无畏契约拼豆专家"),
+	},
 }
 
 // autoActionFor 查任务对应的动作；无则返回 nil（不可自动化）。
@@ -214,11 +245,86 @@ var mpTaskCodes = map[string]bool{
 // isMPTaskCode 报告任务是否小程序口径专属（决定回读/接受/领奖走 mp 变体）。
 func isMPTaskCode(code string) bool { return mpTaskCodes[code] }
 
+// ---------------------------------------------------------------------------
+// 查询限流防护：growth 域短窗 429 退避重试
+// ---------------------------------------------------------------------------
+
+// 2026-11-13 实测：上游对 growth/billing 域的短窗限流极紧（同账号连发 ~4 次
+// 查询即 429 soft_rate，数秒自愈）。一键完成此前对每个任务码单独查询且跳过项
+// 不过节流，25 项连发必然从第 9 项起全部"查询失败"。此处对列表查询统一加
+// 退避重试，吃掉短窗；配合 runAutoAll 的全项节流双保险。
+
+// listRetryLadder 查询类请求的退避阶梯（3 次重试，最长累计 ~14s）。
+var listRetryLadder = []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second}
+
+// listRetryCap 上游明示 RetryAfter 时的单次等待上限（runAutoAll 整体有 5 分钟
+// HTTP 超时兜底，不能被超长 RetryAfter 拖死）。
+const listRetryCap = 15 * time.Second
+
+// retryableUpstreamErr 报告 err 是否值得退避重试：soft_rate(429) / queue_wait
+// (6020,6021 全站排队) / server(5xx) / waf_block(403 拦截页) / not_found(404
+// 上游偶发)。其余（auth/参数/业务错误）重试无意义，立即返回。
+func retryableUpstreamErr(err error) bool {
+	var ue *upstream.Error
+	if !errors.As(err, &ue) {
+		return false // 传输层/半截 body 不进 Classify，保持「不重试」原语义
+	}
+	switch ue.Kind {
+	case upstream.ErrSoftRate, upstream.ErrQueueWait, upstream.ErrServer,
+		upstream.ErrWafBlock, upstream.ErrNotFound:
+		return true
+	}
+	return false
+}
+
+// listRetryWait 计算第 attempt 次重试（0 起）前的等待时长：优先上游明示的
+// RetryAfter（截到 listRetryCap），否则取退避阶梯。
+func listRetryWait(err error, attempt int) time.Duration {
+	var ue *upstream.Error
+	if errors.As(err, &ue) && ue.RetryAfter > 0 {
+		if ue.RetryAfter > listRetryCap {
+			return listRetryCap
+		}
+		return ue.RetryAfter
+	}
+	return listRetryLadder[attempt]
+}
+
+// listTasksWithRetry 成长任务列表查询（默认口径）+ 退避重试。
+func (p *Panel) listTasksWithRetry(a *auth.Auth) ([]upstream.Task, error) {
+	var tasks []upstream.Task
+	var err error
+	for attempt := 0; ; attempt++ {
+		tasks, err = p.cfg.Upstream.ListTasks(a)
+		if !retryableUpstreamErr(err) || attempt >= len(listRetryLadder) {
+			return tasks, err
+		}
+		wait := listRetryWait(err, attempt)
+		log.Printf("panel: 查询限流 %s: 第%d次失败（%v），%v 后重试", logfmt.Label(a.UID, a.Nickname), attempt+1, err, wait)
+		time.Sleep(wait)
+	}
+}
+
+// listTasksMPWithRetry 同 listTasksWithRetry，小程序口径。
+func (p *Panel) listTasksMPWithRetry(a *auth.Auth) ([]upstream.Task, error) {
+	var tasks []upstream.Task
+	var err error
+	for attempt := 0; ; attempt++ {
+		tasks, err = p.cfg.Upstream.ListTasksMP(a)
+		if !retryableUpstreamErr(err) || attempt >= len(listRetryLadder) {
+			return tasks, err
+		}
+		wait := listRetryWait(err, attempt)
+		log.Printf("panel: 查询限流(mp) %s: 第%d次失败（%v），%v 后重试", logfmt.Label(a.UID, a.Nickname), attempt+1, err, wait)
+		time.Sleep(wait)
+	}
+}
+
 // taskByCode 拉取任务列表并定位单个任务；未找到返回 nil（不视为错误）。
 // 双口径：mp 专属任务在默认列表查不到，自动回落 mp 列表（仅对已登记的 mp 码，
 // 未知码不多打一次上游）。
 func (p *Panel) taskByCode(a *auth.Auth, code string) (*upstream.Task, error) {
-	tasks, err := p.cfg.Upstream.ListTasks(a)
+	tasks, err := p.listTasksWithRetry(a)
 	if err != nil {
 		return nil, err
 	}
@@ -271,7 +377,7 @@ func (p *Panel) taskByCodeWaiting(a *auth.Auth, code string) (*upstream.Task, er
 // taskByCodeMP 以小程序口径拉取任务列表并定位单个任务；未找到返回 nil。
 // 小程序限定任务（school_season / Sequential_Tasks_1）在默认口径列表不出现。
 func (p *Panel) taskByCodeMP(a *auth.Auth, code string) (*upstream.Task, error) {
-	tasks, err := p.cfg.Upstream.ListTasksMP(a)
+	tasks, err := p.listTasksMPWithRetry(a)
 	if err != nil {
 		return nil, err
 	}
@@ -1087,6 +1193,42 @@ func runExpertBatch(p *Panel, a *auth.Auth, expertType string, count int) (strin
 	return fmt.Sprintf("已对 %d 位真实专家完成召唤+使用链（类型 %s）", ok, expertType), nil
 }
 
+// campaignExpertAction 2026-11 新版「体验『XX』」活动任务的通用实现：任务
+// jump_url 直接下发指定专家的 expertId（活动专属条目，不在 reco_rank 推荐列表，
+// 关键词搜索也搜不到，但真实对话实测有效——ex_WZY136wV5aMt 2026-11-13 HTTP 200
+// + 服务端 requestId）。链路复用 expert_5 已验证的召唤→真实 chat→actual_use，
+// 仅把「从市场列表取前 N 个」换成「指定专家」。专家档案字段以任务标题兜底，
+// 市场搜索若命中同一 expert_id 则用服务端条目（profession/version 更真实）。
+func campaignExpertAction(expertID, name string) func(p *Panel, a *auth.Auth) (string, error) {
+	return func(p *Panel, a *auth.Auth) (string, error) {
+		e := upstream.MarketExpert{
+			ExpertID: expertID, ExpertType: "agent",
+			DisplayNameZH: name, ProfessionZH: name, Version: "1.0.0",
+		}
+		if found, err := p.cfg.Upstream.MarketExpertSearch(a, name); err == nil {
+			for _, m := range found {
+				if m.ExpertID == expertID { // 只采纳同 id 条目，防止误绑同名别家专家
+					e = m
+					break
+				}
+			}
+		}
+		if err := p.cfg.Upstream.ReportDesktopEvent(a, upstream.DesktopExpertSummonSequence(e)...); err != nil {
+			return "", fmt.Errorf("召唤链: %w", err)
+		}
+		conv, req, err := p.cfg.Upstream.DesktopChatWithExpert(a, e.ExpertID)
+		if err != nil {
+			return "", fmt.Errorf("真实对话: %w", err)
+		}
+		events := append(upstream.DesktopChatSequence(conv, req, "msg-"+req[len(req)-8:], "fast-model", "fast-model"),
+			upstream.DesktopExpertActualUseEvent(e, conv, req))
+		if err := p.cfg.Upstream.ReportDesktopEvent(a, events...); err != nil {
+			return "", fmt.Errorf("使用事件: %w", err)
+		}
+		return fmt.Sprintf("已对专家 %s（%s）完成召唤+真实对话+使用链", e.DisplayNameZH, e.ExpertID), nil
+	}
+}
+
 // ---------------------------------------------------------------------------
 // 全量自动完成
 // ---------------------------------------------------------------------------
@@ -1100,7 +1242,7 @@ func (p *Panel) runAutoAll(a *auth.Auth) []map[string]any {
 	var out []map[string]any
 
 	// 阶段 0：批量接受尚未接受的任务（失败不阻塞——行为事件才是进度唯一判据）。
-	if tasks, err := p.cfg.Upstream.ListTasks(a); err == nil {
+	if tasks, err := p.listTasksWithRetry(a); err == nil {
 		var codes []string
 		for _, t := range tasks {
 			if !t.Claimed && !t.Locked && t.AcceptStatus != "accepted" && t.AcceptStatus != "completed" {
@@ -1124,7 +1266,7 @@ func (p *Panel) runAutoAll(a *auth.Auth) []map[string]any {
 	}
 
 	// 阶段 0b：小程序口径任务单独接受（默认列表不含 mp 码；失败不阻塞）。
-	if mpTasks, err := p.cfg.Upstream.ListTasksMP(a); err == nil {
+	if mpTasks, err := p.listTasksMPWithRetry(a); err == nil {
 		var mpCodes []string
 		for _, t := range mpTasks {
 			if !t.Claimed && !t.Locked && t.AcceptStatus != "accepted" && t.AcceptStatus != "completed" {
@@ -1148,71 +1290,82 @@ func (p *Panel) runAutoAll(a *auth.Auth) []map[string]any {
 	}
 
 	for _, act := range autoActions {
-		item := map[string]any{"task_code": act.TaskCode, "desc": act.Desc}
-		before, err := p.taskByCode(a, act.TaskCode)
-		if err != nil {
-			item["status"] = "error"
-			item["message"] = "查询失败: " + err.Error()
-			out = append(out, item)
-			continue
-		}
-		if before == nil {
-			item["status"] = "skipped"
-			item["message"] = "该账号无此任务"
-			out = append(out, item)
-			continue
-		}
-		if before.Claimed || before.Current >= before.Target && before.Target > 0 {
-			item["status"] = "skipped"
-			item["message"] = "已完成（" + taskProgressText(before) + "）"
-			out = append(out, item)
-			continue
-		}
-		msg, err := act.run(p, a)
-		if err != nil {
-			item["status"] = "error"
-			item["message"] = err.Error()
-			out = append(out, item)
-			continue
-		}
-		var after *upstream.Task
-		if isMPTaskCode(act.TaskCode) {
-			after, _ = p.taskByCodeMP(a, act.TaskCode)
-		} else {
-			after, _ = p.taskByCodeWaiting(a, act.TaskCode)
-		}
-		item["status"] = "done"
-		item["message"] = msg
-		item["progress_after"] = taskProgressText(after)
-		// 进度达标即自动领奖（mp 任务走 chat 域 mp 口径，其余 Web 端接口）。
-		// 领奖失败不掩盖主流程结果：status 仍为 done，附加 claim_error 供前端提示。
-		if after != nil && after.Claimable {
-			item["claimable"] = true
-			var credit, energy int64
-			var cerr error
-			if isMPTaskCode(act.TaskCode) {
-				credit, energy, cerr = p.cfg.Upstream.ClaimRewardMP(a, act.TaskCode)
-			} else {
-				credit, energy, cerr = p.cfg.Upstream.ClaimReward(a, act.TaskCode)
-			}
-			if cerr == nil {
-				item["claimed"] = true
-				item["credit"] = credit
-				item["energy"] = energy
-				if credit > 0 || energy > 0 {
-					item["message"] = msg + fmt.Sprintf("；已自动领奖 +%d 分 +%d 能", credit, energy)
-				} else {
-					item["message"] = msg + "；奖励此前已领取"
-				}
-			} else {
-				item["claim_error"] = cerr.Error()
-				item["message"] = msg + "；达标但领奖失败（可在列表手动重试）"
-			}
-		}
-		out = append(out, item)
-		time.Sleep(reportGap) // 项间节流
+		p.runAutoAllItem(a, act, &out)
+		// 项间节流（无条件）：此前只有 done 项休眠，skip/error 项直接 continue
+		// ——25 个码无间隔连发查询必然撞上游 growth 域短窗限流（2026-11-13 实测
+		// 连发 ~4 次即 429）。统一隔开 reportGap，配合查询重试双保险。
+		time.Sleep(reportGap)
 	}
 	return out
+}
+
+// runAutoAllItem 单个任务码的执行条目（runAutoAll 循环体；结果追加进 out）。
+// 查询/动作失败均落一行日志——此前失败详情只回前端，事后无法追溯。
+func (p *Panel) runAutoAllItem(a *auth.Auth, act autoAction, out *[]map[string]any) {
+	item := map[string]any{"task_code": act.TaskCode, "desc": act.Desc}
+	before, err := p.taskByCode(a, act.TaskCode)
+	if err != nil {
+		log.Printf("panel: auto_all %s %s: 查询失败: %v", logfmt.Label(a.UID, a.Nickname), act.TaskCode, err)
+		item["status"] = "error"
+		item["message"] = "查询失败: " + err.Error()
+		*out = append(*out, item)
+		return
+	}
+	if before == nil {
+		item["status"] = "skipped"
+		item["message"] = "该账号无此任务"
+		*out = append(*out, item)
+		return
+	}
+	if before.Claimed || before.Current >= before.Target && before.Target > 0 {
+		item["status"] = "skipped"
+		item["message"] = "已完成（" + taskProgressText(before) + "）"
+		*out = append(*out, item)
+		return
+	}
+	msg, err := act.run(p, a)
+	if err != nil {
+		log.Printf("panel: auto_all %s %s: %v", logfmt.Label(a.UID, a.Nickname), act.TaskCode, err)
+		item["status"] = "error"
+		item["message"] = err.Error()
+		*out = append(*out, item)
+		return
+	}
+	var after *upstream.Task
+	if isMPTaskCode(act.TaskCode) {
+		after, _ = p.taskByCodeMP(a, act.TaskCode)
+	} else {
+		after, _ = p.taskByCodeWaiting(a, act.TaskCode)
+	}
+	item["status"] = "done"
+	item["message"] = msg
+	item["progress_after"] = taskProgressText(after)
+	// 进度达标即自动领奖（mp 任务走 chat 域 mp 口径，其余 Web 端接口）。
+	// 领奖失败不掩盖主流程结果：status 仍为 done，附加 claim_error 供前端提示。
+	if after != nil && after.Claimable {
+		item["claimable"] = true
+		var credit, energy int64
+		var cerr error
+		if isMPTaskCode(act.TaskCode) {
+			credit, energy, cerr = p.cfg.Upstream.ClaimRewardMP(a, act.TaskCode)
+		} else {
+			credit, energy, cerr = p.cfg.Upstream.ClaimReward(a, act.TaskCode)
+		}
+		if cerr == nil {
+			item["claimed"] = true
+			item["credit"] = credit
+			item["energy"] = energy
+			if credit > 0 || energy > 0 {
+				item["message"] = msg + fmt.Sprintf("；已自动领奖 +%d 分 +%d 能", credit, energy)
+			} else {
+				item["message"] = msg + "；奖励此前已领取"
+			}
+		} else {
+			item["claim_error"] = cerr.Error()
+			item["message"] = msg + "；达标但领奖失败（可在列表手动重试）"
+		}
+	}
+	*out = append(*out, item)
 }
 
 // accountTaskAutoAll 一键完成该账号全部可自动任务。
