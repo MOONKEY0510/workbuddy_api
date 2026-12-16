@@ -24,6 +24,9 @@ dist/
 .codebuddy/
 # 真实配置不进镜像（镜像默认用 config.example.json，生产以挂载卷覆盖）
 config.json
+.env
+.env.*
+build_out/
 PLAN.md
 SPEC.md
 LOOP.md
