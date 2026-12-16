@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
@@ -125,9 +126,11 @@ const ServiceName = "workbuddy2api"
 
 // Handler 主路由。
 type Handler struct {
-	cfg     Config
-	mux     *http.ServeMux
-	degrade degradeGate
+	draining atomic.Bool
+	cfg      Config
+	mux      *http.ServeMux
+	degrade  degradeGate
+	harness  *session.HarnessTracker
 	// wafIP WAF IP 级拦截状态机（fail-fast，wafip.go）：短窗多号 WAF 403 →
 	// 激活期轮转遇 WAF 403 直接终止（不放大请求量）。进程内状态、重启清零。
 	wafIP wafIPGate
@@ -147,20 +150,24 @@ func NewHandler(cfg Config) *Handler {
 	if cfg.PromptMode == "" {
 		cfg.PromptMode = "custom" // 缺省 custom：网关自有提示词
 	}
-	h := &Handler{cfg: cfg, mux: http.NewServeMux()}
+	h := &Handler{cfg: cfg, mux: http.NewServeMux(), harness: session.NewHarnessTracker()}
 	h.mux.HandleFunc("POST /v1/chat/completions", h.withAuth(h.chatCompletions))
 	h.mux.HandleFunc("GET /v1/models", h.withAuth(h.models))
 	// 多协议入口（见 protocol.go）：Anthropic Messages / OpenAI Responses / Gemini
 	// generateContent 三种入站协议自动转成 OpenAI 格式后复用 chatCompletions。
 	// 鉴权用 withAuthAny：凭证位置兼容 x-api-key（Anthropic）与
 	// x-goog-api-key / ?key=（Gemini），校验口径与 withAuth 完全一致。
-	h.mux.HandleFunc("POST /v1/messages", h.withAuthAny(h.messagesAnthropic))
+	h.mux.HandleFunc("POST /v1/messages", h.withAuthAny(h.anthropicMessagesBridge))
 	h.mux.HandleFunc("POST /v1/messages/count_tokens", h.withAuthAny(h.countTokensAnthropic))
-	h.mux.HandleFunc("POST /v1/responses", h.withAuthAny(h.responsesCodex))
+	h.mux.HandleFunc("POST /v1/responses", h.withAuthAny(h.openaiResponsesBridge))
+	h.mux.HandleFunc("POST /v1/search/messages", h.withAuthAny(h.searchMessages))
+	h.mux.Handle("/mcp", h.withAuthAny(h.mcpHandler().ServeHTTP))
+	h.mux.HandleFunc("/v1/v1/", h.doubledV1)
 	h.mux.HandleFunc("POST /v1beta/models/{model}", h.withAuthAny(h.geminiGenerate))
 	h.mux.HandleFunc("POST /v1/models/{model}", h.withAuthAny(h.geminiGenerate)) // Gemini v1 前缀
 	h.mux.HandleFunc("GET /status", h.withAuth(h.status))
 	h.mux.HandleFunc("GET /healthz", h.healthz)
+	h.mux.HandleFunc("GET /readyz", h.readyz)
 	if cfg.Panel != nil {
 		h.mux.Handle("/panel/", cfg.Panel) // /panel → /panel/ 由 ServeMux 自动重定向
 	}
@@ -216,6 +223,18 @@ func (h *Handler) healthz(w http.ResponseWriter, r *http.Request) {
 		"service":        ServiceName,
 		"realm_servable": realmServable,
 	})
+}
+
+// BeginDrain stops /readyz before state flushing and listener shutdown.
+func (h *Handler) BeginDrain() { h.draining.Store(true) }
+
+func (h *Handler) readyz(w http.ResponseWriter, r *http.Request) {
+	status := http.StatusOK
+	if h.draining.Load() {
+		status = http.StatusServiceUnavailable
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, status, map[string]any{"ready": status == http.StatusOK, "service": ServiceName})
 }
 
 func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
@@ -819,6 +838,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	//     粘性 key 进程内稳定生成；粘性 key 也空时走轮级兜底（TurnKey/TurnRequestID），
 	//     无 user 消息时退化成本请求级随机——轮转内捕获一次即共享；
 	//   - messageID 在 ChatHeaders 内每条消息生成（消息级独立，无需外部可见）。
+	conv := session.ParseConversation(body)
 	chatMeta := upstream.ChatMeta{ConversationID: session.ResolveConversationID(body)}
 	if v := r.Header.Get("X-Conversation-Request-ID"); v != "" {
 		chatMeta.ConversationRequestID = v
@@ -836,6 +856,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		chatMeta.ConversationRequestID = session.TurnRequestID("")
 	}
 	chatMeta.TraceID = r.Header.Get("X-Trace-ID")
+	chatMeta.MessageID = session.NewUUIDv7Hex()
+	if h.harness != nil {
+		step := h.harness.Peek(chatMeta.ConversationRequestID)
+		chatMeta.HarnessStep = &step
+	}
 
 	for i := 0; i < h.cfg.MaxRotate; i++ {
 		// 选号：粘性号优先（PickByUIDForModel 已校验该模型可用性 + 在途未满），否则普通轮换。
@@ -913,6 +938,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				// 刷新成功但落盘失败：下次启动会用旧 token，必须暴露
 				log.Printf("ERR: [server] chat refresh acct=%s: save auth failed: %v", logfmt.Label(acct.UID, acct.Nickname), err)
 			}
+		}
+		if chatMeta.ConversationID == "" {
+			chatMeta.ConversationID = session.OutboundConversationID(acct.UID, conv)
 		}
 
 		// 客户端 IP 按请求传递（PassthroughIP 开启时注入；消除共享字段竞态）。
@@ -1199,6 +1227,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 					h.cfg.Pool.NoteModelCost(acct.UID, bareModel, streamCredit, total)
 				}
 			}
+			if h.harness != nil {
+				h.harness.Commit(chatMeta.ConversationRequestID, chatMeta.MessageID)
+			}
 			rc.Close()
 			return
 		}
@@ -1220,6 +1251,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		// 成本账本（非流式）：从聚合响应的 usage 取 credit 与 token 总数。
 		if credit, total, ok := usageCreditTotal(resp); ok {
 			h.cfg.Pool.NoteModelCost(acct.UID, bareModel, credit, total)
+		}
+		if h.harness != nil {
+			h.harness.Commit(chatMeta.ConversationRequestID, chatMeta.MessageID)
 		}
 		return
 	}

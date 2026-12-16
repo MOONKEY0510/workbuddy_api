@@ -32,14 +32,16 @@ func SetChatLogOutput(w io.Writer) { chatLogOut = w }
 
 // chatStat 单个 chat 请求的日志统计；handler 挂 defer，请求出口后落一行。
 type chatStat struct {
-	start  time.Time
-	model  string
-	mode   string // "stream" | "sync"
-	uid    string // 完整 uid，展示时只取前 8 位
-	nick   string // 账号昵称（随选号同步），流水行经 logfmt.Label 拼成 "昵称(uid8)"
-	ttfb   time.Duration
-	toks   int // <0 表示 usage 缺失 → 显示 "-"
-	status int
+	start    time.Time
+	model    string
+	mode     string // "stream" | "sync"
+	uid      string // 完整 uid，展示时只取前 8 位
+	nick     string // 账号昵称（随选号同步），流水行经 logfmt.Label 拼成 "昵称(uid8)"
+	ttfb     time.Duration
+	toks     int // <0 表示 usage 缺失 → 显示 "-"
+	status   int
+	attempts int
+	errMsg   string
 
 	logged bool
 }
@@ -178,7 +180,7 @@ func (s *chatStatsReader) parseSSELine(line string) {
 		} `json:"usage"`
 		// Error 用 RawMessage：上游 error 形态既有对象也有字符串，定长结构体会让
 		// 其中一个形态 unmarshal 失败（连 usage 一起丢）。
-		Error json.RawMessage `json:"error"`
+		Error   json.RawMessage `json:"error"`
 		Choices []struct {
 			Delta *struct {
 				Content          string `json:"content"`

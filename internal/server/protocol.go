@@ -372,6 +372,10 @@ func (h *Handler) messagesAnthropic(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if req, tool, query, isSearch := claudeCodeSearch(body); isSearch {
+		h.anthropicSearch(w, r, req, tool, query)
+		return
+	}
 	oaiBody, stream, err := convert.AnthropicToOpenAI(body)
 	if err != nil {
 		writeProtoError(w, r, http.StatusBadRequest, "invalid_request", err.Error())

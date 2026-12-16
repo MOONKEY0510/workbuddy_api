@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -72,7 +73,20 @@ func TestAnthropicMessagesStream(t *testing.T) {
 		t.Errorf("出站 model=%v", sent["model"])
 	}
 	msgs := sent["messages"].([]any)
-	if len(msgs) != 2 || msgs[0].(map[string]any)["role"] != "system" || msgs[0].(map[string]any)["content"] != "sys prompt" {
+	systemText := func(content any) string {
+		if text, ok := content.(string); ok {
+			return text
+		}
+		parts, _ := content.([]any)
+		var out strings.Builder
+		for _, part := range parts {
+			if p, ok := part.(map[string]any); ok {
+				out.WriteString(fmt.Sprint(p["text"]))
+			}
+		}
+		return out.String()
+	}
+	if len(msgs) != 2 || msgs[0].(map[string]any)["role"] != "system" || systemText(msgs[0].(map[string]any)["content"]) != "sys prompt" {
 		t.Errorf("出站 messages=%v", msgs)
 	}
 	if sent["stream"] != true {
