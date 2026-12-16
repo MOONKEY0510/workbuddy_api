@@ -52,4 +52,4 @@ sudo chown -R 10001:10001 ./auths ./data ./config.json
 
 ### 出站 UA 需要改吗？官网「使用端」列如何显示为 WorkBuddy？
 
-官网「使用端」列按出站请求 UA 服务端归因。**默认已对齐官方桌面形态，无需配置**：chat / refresh / 模型列表走三段式 `WorkBuddy/5.5.4 WorkBuddy/5.5.4 CLI/2.137.1`（global 账号平台段自动切 `WorkBuddy AI`），billing / 签到域单段 `WorkBuddy/5.5.4`。需要微调版本或整体自定义时用 `upstream.client_version` / `upstream.cli_version` / `upstream.user_agent`（或环境变量 `WB2A_CLIENT_VERSION` / `WB2A_CLI_VERSION` / `WB2A_USER_AGENT`）。
+官网「使用端」列按出站请求 UA 服务端归因。**默认已对齐当前官方桌面形态，无需配置**：CN 桌面端 `5.13.1` / CLI `2.185.0`，Global `5.12.4` / `2.181.0`。积分 / 签到使用 AuthService `axios/1.16.1`，登录 / 上报使用桌面后台服务 UA。需要微调版本或整体自定义时用 `upstream.client_version` / `upstream.cli_version` / `upstream.user_agent`（或环境变量 `WB2A_CLIENT_VERSION` / `WB2A_CLI_VERSION` / `WB2A_USER_AGENT`）。

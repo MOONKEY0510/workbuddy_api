@@ -140,8 +140,8 @@
 
 上游接口均为 CodeBuddy 官方 CLI / 插件使用的**非公开 / 逆向接口**，未见公开 API 文档；路径及 Host 以代码内常量为准（见文末出处表）。两类 base：
 
-- **`copilot.tencent.com`**：聊天补全（SSE）、token 刷新、OAuth、模型列表、growth 域（旅行 / streak）
-- **`www.codebuddy.cn`**：每日签到、余额查询、活跃上报
+- **`www.workbuddy.cn`**：CN 桌面端产品入口（聊天、刷新、模型目录、登录、任务）；`copilot.tencent.com` 仍是可用备用入口
+- **`www.workbuddy.ai`**：Global 桌面端入口（聊天、刷新、模型目录、登录、积分、签到、活跃上报）
 
 | 相对路径（绝对路径见出处表） | 方法 | 用途 |
 |---|---|---|
@@ -150,10 +150,11 @@
 | `plugin/auth/token/refresh` | POST | token 刷新 |
 | `billing/meter/daily-checkin` | POST | 每日签到 |
 | `billing/meter/get-user-resource` | POST | 余额查询 |
+| `agenttool/v1/search` | POST | 桌面端内置 WebSearch 工具搜索（体 `query/type=text2text/max_results=5`，20 秒超时） |
 | `report` | POST | 对话活跃上报（`chat_request_send` 事件数组，必须含 `userId`；点亮连登 / 解锁领养） |
-| `plugin/auth/state?platform=CLI` | POST | OAuth 取授权 URL |
+| `plugin/auth/state?platform=workbuddy` | POST | OAuth 取授权 URL（Global 为 `platform=workbuddy-ai`） |
 | `plugin/auth/token?state=` | GET | OAuth 轮询取 token |
-| `plugin/login/account?state=` | GET | OAuth 取账号信息 |
+| `plugin/account` | GET | OAuth 取账号信息（Global 使用 `plugin/login/account?state=`） |
 | `activity/growth/buddy/agreement` | POST | 猫猫旅行：同意协议（幂等） |
 | `activity/growth/buddy/first` | POST | 猫猫旅行：首次领养 |
 | `activity/growth/buddy/info` | GET | 猫猫旅行：查询猫档案 |
@@ -168,7 +169,14 @@
 | `activity/growth/tasks/accept` | POST | 接受任务（`{"task_codes":[...]}`） |
 | `activity/growth/tasks/<task_code>/claim` | POST | **领取任务奖励**（任务码在路径、无 body；**Web 域 `www.workbuddy.cn`**，非 CLI 域——这是领奖能成功的关键） |
 
-出站请求统一携带官方桌面形态三段式 UA `WorkBuddy/5.5.4 WorkBuddy/5.5.4 CLI/2.137.1`（global 账号平台段切 `WorkBuddy AI`；billing / 签到域单段 `WorkBuddy/5.5.4`；可被 `upstream.user_agent` 整体覆盖）；聊天请求带账号头（`X-User-Id` 等），**永不携带 `X-Refresh-Token`**（该头只出现在 token 刷新请求）。领奖请求额外带 `x-client-platform: web` 与 workbuddy.cn 的 Origin/Referer。
+出站请求按官方桌面端 `CN 5.13.1 / CLI 2.185.0`、`Global 5.12.4 / CLI 2.181.0` 构造 UA 和身份头。聊天请求带 `X-Client-*`、`X-Stainless-*`、B3/W3C 链路与会话头；刷新、上报和积分/签到分别使用桌面后台服务、请求框架与 AuthService 的请求形状。聊天请求**永不携带 `X-Refresh-Token`**（该头只出现在 token 刷新请求）。模型目录、聊天等响应支持 gzip / compress / deflate / br 解压。
+
+### 联网搜索与模型路由
+
+- 搜索请求使用独立的 Node fetch 形状（`User-Agent: CLI/<版本>`、`X-Agent-Intent: craft`、`X-Agent-Runtime: local-agent`、`X-Conversation-*`、`X-Product: SaaS` 等），不复用聊天请求的 SDK/Stainless 头。结果会过滤非 http/https 链接并支持域名、时间范围。
+- `/v1/search/messages` 与 Claude Code `/v1/messages` 的 WebSearch 子请求按 Anthropic 服务端搜索块返回；搜索失败带 `X-Should-Retry: false`。`/mcp` 使用 MCP Streamable HTTP 无状态 JSON 响应，工具 `web_search` 返回 Markdown 文本结果。
+- 搜索选号与聊天共用账号池：支持令牌临近过期刷新、401 刷新后重放一次、账号轮转与错误策略；搜索失败不进入 token 用量统计，但写入逐请求调用记录。
+- 模型路由在出站前只解析一次：按规则顺序匹配，未勾选 `override_catalog` 时目录已有模型保持原样；多目标按顺序回退；隐藏/屏蔽模型在请求与 `/v1/models` 中不暴露。显式 `cn:` / `global:` 前缀不会被裸规则劫持。
 
 ## 请求级日志
 

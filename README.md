@@ -2,15 +2,15 @@
   <img src="https://raw.githubusercontent.com/DGZSbot/ai-icon/refs/heads/main/WorkBuddy.png" alt="WorkBuddy2API" width="120">
 </p>
 
-<h1 align="center">WorkBuddy2API Panel <sub><code>1.12.0-zhima</code></sub></h1>
+<h1 align="center">WorkBuddy2API Panel <sub><code>1.12.14-zhima</code></sub></h1>
 
 <p align="center">
   <b>把腾讯 CodeBuddy 账号变成 OpenAI 兼容 API 的多账号网关 · 附 Web 管理面板</b><br>
-  <b>多协议入口</b>（Anthropic Messages · OpenAI Responses · Gemini generateContent）· <b>调用记录</b>（分页 / 字段过滤 / 失败详情）· <b>API 密钥管理</b> · 模型级限流精确冷却 · 账号池轮转 · 熔断与冷却 · 会话粘性 · 定时签到 / 活跃 / 旅行 / 保活 / 成长任务队列 · <b>成长任务一键完成（17/18）</b> · 流式 / 非流式
+  <b>多协议入口</b>（Anthropic Messages · OpenAI Responses · Gemini generateContent）· <b>联网搜索</b>（Claude Code WebSearch · `/v1/search/messages` · MCP `/mcp`）· <b>调用记录</b>（分页 / 字段过滤 / 失败详情）· <b>API 密钥管理</b> · 模型级限流精确冷却 · 账号池轮转 · 熔断与冷却 · 会话粘性 · 定时签到 / 活跃 / 旅行 / 保活 / 成长任务队列 · <b>成长任务一键完成（17/18）</b> · 流式 / 非流式
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-1.12.0--zhima-2f81f7?style=flat-square">
+  <img alt="Version" src="https://img.shields.io/badge/version-1.12.14--zhima-2f81f7?style=flat-square">
   <img alt="Go" src="https://img.shields.io/badge/Go-1.22.5-00ADD8?logo=go&logoColor=white&style=flat-square">
   <img alt="API" src="https://img.shields.io/badge/API-OpenAI_Compatible-412991?style=flat-square">
   <img alt="Protocols" src="https://img.shields.io/badge/Protocols-OpenAI%20%7C%20Anthropic%20%7C%20Responses%20%7C%20Gemini-6E4AFF?style=flat-square">
@@ -23,6 +23,48 @@
 > **维护状态**：本项目自 `v1.12.0-zhima` 起**独立维护**（`1.11.x` 为上游基线时代），版本号随功能递增，`-zhima` 为项目标识后缀。
 > 基线来自 [linguo2625469/workbuddy2api-panel](https://github.com/linguo2625469/workbuddy2api-panel)（其本身是 [Sliverkiss/workbuddy2api](https://github.com/Sliverkiss/workbuddy2api) 的增强分支）。
 > 本项目在基线之上的二次开发见 **[本项目的二开特性](#-本项目的二开特性)**——多协议入口、调用记录、API 密钥管理、模型级限流精确冷却等，每一项都可在 `git log` 中逐项核对。
+
+## 新版控制台
+
+账号首页已重做为「积分总览 + 状态分布 + 账号列表」：支持按昵称或 UID 搜索、按状态筛选，手机和窄窗口自动改为卡片。侧栏可在桌面折叠，移动端改为抽屉。登录页、深浅色配色、图标和空状态插图也已更新。界面随 Go 二进制发布，无需单独部署前端。[界面说明与预览](docs/ui.md)。
+
+## 模型路由
+
+在「模型与档位」中添加别名、按顺序设置多个候选模型，或限制对外可见的模型。保存后，Chat Completions、Anthropic Messages、Responses 和 Gemini 四个入口立即应用同一组规则。已有配置默认保持本地调用。
+
+### Codex / Claude Code 协议兼容
+
+- `/v1/messages` 和 `/v1/responses` 接入 CLIProxyAPI 翻译层，支持 Claude 的 `thinking` / `output_config.effort` 参数与 Codex custom tool（例如 `apply_patch`）在函数工具和 `custom_tool_call` 之间的往返转换。
+- Codex 的原生 `web_search` / `file_search` 宿主工具仍会在转换时跳过，联网搜索请接 `/mcp`。
+- 模型路由先于协议翻译执行，别名和候选模型同样适用于 Chat Completions、Anthropic Messages、Responses 与 Gemini。
+
+### 联网搜索
+
+- **Claude Code 自带 WebSearch**：`/v1/messages` 遇到 Anthropic 服务端 `web_search_*` 工具与 `Perform a web search for the query:` 子请求时，网关直接调用桌面端 `POST /agenttool/v1/search`，按 Anthropic 服务端搜索的 `server_tool_use` / `web_search_tool_result` / `text` 形状返回（流式与非流式都支持）。普通自定义 `web_search` function 工具仍交给模型。
+- **通用搜索入口**：`POST /v1/search/messages` 接受同样形状的请求；搜索不消耗模型 token，不记入用量统计，但会写入「调用记录」，模型列显示 `web_search`。
+- **Codex 通过 MCP 联网**：`POST /mcp` 提供 Streamable HTTP 无状态 MCP 服务，工具名 `web_search`，支持 `query`、`allowed_domains`、`blocked_domains`、`freshness`。鉴权与 `/v1/*` 相同，接受主密钥或启用的托管密钥（Bearer 或 `x-api-key`）。
+
+Codex 配置示例（把 URL 改成你的网关地址；如启用了 API 密钥，请通过客户端的 MCP header 配置携带 `Authorization: Bearer <key>` 或 `x-api-key: <key>`）：
+
+```toml
+[mcp_servers.wb2api]
+url = "http://localhost:7863/mcp"
+```
+
+> Codex 原生 Responses 的 `web_search` / `file_search` 宿主工具仍不转换为上游工具；需要联网搜索时使用上面的 MCP 服务器。搜索接口使用与对话相同的账号池、令牌刷新和错误处置，不要求额外账号。
+
+### 账号治理与客户端密钥
+
+- 账号池支持暂停/恢复选号、优先级（0–99，越小越优先）、账号分组、单号不接模型（支持 `*` 通配）以及批量操作。模型屏蔽会参与真实选号并在 `/v1/models` 中生效。
+- 客户端密钥支持到期时间、每日与总量请求数/Token/积分上限、模型白名单、允许的上游（WorkBuddy 国内版/国际版）、默认上游和账号分组范围。密钥请求在进入上游前校验；模型白名单对路由后的裸模型或显式前缀模型都生效。
+- 被密钥配额拒绝的请求返回 `429 key_quota_exceeded` 并带 `X-Should-Retry: false`；每日请求上限会返回 `Retry-After`。客户端请求失败会退还已占用的请求次数，成功请求的真实 Token 和积分会回写密钥用量。
+- 面板新增账号批量设置、小组管理、单号设置抽屉和密钥策略编辑器；所有状态保存在 `state.json` / `api_keys.json`，重启后保留。
+
+### 官方桌面端出站对齐
+
+出站层按较新的 `yreidev/workbuddy2api-panel`（2026-12-15，`v1.16.0-beta.14`）重新核对并接入：CN 使用桌面端 `5.13.1` / CLI `2.185.0`，Global 使用 `5.12.4` / CLI `2.181.0`。聊天请求会携带 `X-Client-Version/Platform/Product`、OpenAI SDK 的 8 个 `X-Stainless-*` 头、完整 B3/W3C 链路头和稳定的会话/轮次/消息 ID；请求体补全 `cache_retention`、`reasoning_summary`、`extra_vars.harnessMetadata` 与 `initiator`（客户端显式值优先）。模型目录、刷新、积分、签到、登录和上报各自采用对应的桌面端或 AuthService 请求形状，响应支持 gzip / br 解压。
+
+同一账号的令牌刷新采用并发单飞与先落盘策略，遇到可恢复的 401 只刷新并重放一次，12153 会话失效不重放。TLS 握手默认使用 WorkBuddy Electron 37 / Node 22 的 ClientHello 指纹，连接仍强制 HTTP/1.1；可在 `upstream.tls_fingerprint` 关闭并回退标准 TLS。上述改动是协议层对齐，不代表上游一定降低风控；尚未做真实账号在线回归，实际可用性仍以运行时上游响应为准。
 
 ## 目录
 
@@ -348,10 +390,12 @@ flowchart LR
 | `upstream.timeout_seconds` | `120` | 短 RPC（刷新 / 签到 / 余额 / 模型列表）总时长上限 |
 | `upstream.header_timeout_seconds` | 回落 `timeout_seconds` | 聊天首字节前（响应头）上限 |
 | `upstream.idle_timeout_seconds` | `300` | 聊天流中空闲上限（活跃续命，静默断流） |
-| `upstream.user_agent` | 空 | 出站 User-Agent 显式覆盖（非空时全路径生效）。空 = 官方形态三段式 `WorkBuddy/5.5.4 WorkBuddy/5.5.4 CLI/2.137.1`（global 账号平台段自动切 `WorkBuddy AI`；billing / 签到域单段 `WorkBuddy/5.5.4`）。官网「使用端」列按出站 UA 服务端归因 |
-| `upstream.client_version` | `5.5.4` | UA 的 `WorkBuddy/<ver>` 段 + `X-IDE-Version`（对齐官方分发包） |
-| `upstream.cli_version` | `2.137.1` | UA 的 `CLI/<ver>` 段（对齐官方内置 CLI） |
-| `upstream.client_name` | 空 | 用量归属头取值（`X-Product` / `X-IDE-Name` / `X-IDE-Type` / `X-IDE-Version`）；空 = 不设 `X-IDE-*`；配 `WorkBuddy` 即对齐官方桌面端 |
+| `upstream.user_agent` | 空 | 出站 User-Agent 显式覆盖（非空时全路径生效）。空 = 官方形态三段式：CN `WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0`，Global `WorkBuddy/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0`。积分 / 签到走 AuthService `axios/1.16.1`，可用本项覆盖 |
+| `upstream.client_version` | CN `5.13.1` / Global `5.12.4` | UA 的 `WorkBuddy/<ver>` 段 + `X-IDE-Version` + `X-Client-Version` |
+| `upstream.cli_version` | CN `2.185.0` / Global `2.181.0` | UA 的 `CLI/<ver>` 段 + `harnessMetadata.harnessVersion` |
+| `upstream.cache_retention` | `long` | 客户端未显式携带时补 `cache_retention`：`long` / `short` / `off`（`off` 不补） |
+| `upstream.tls_fingerprint` | `true` | 使用官方 Electron/Node WorkBuddy ClientHello 指纹；`false` 回退标准 Go TLS |
+| `upstream.client_name` | 空 | 用量归属头取值（`X-IDE-Name` / `X-IDE-Type` / `X-IDE-Version`）；空 = 对齐官方桌面端；显式 `SaaS` 关闭归属与客户端身份头 |
 | `upstream.device_token` | 空 | `X-Device-Token` 设备风控头全局兜底；auth 文件内 `device_token` 优先 |
 | `upstream.device_token_file` | 空 | 设备 token 文件兜底（宿主落盘的桌面端 token，5 分钟读取缓存） |
 | `upstream.passthrough_ip` | `false` | 是否把客户端 IP 透传给上游（默认关，反代安全边界） |
@@ -456,12 +500,14 @@ http://127.0.0.1:7863/panel/
 | `POST /v1/messages` | `x-api-key` 或 Bearer | **Anthropic Messages 协议**（Claude Code / anthropic-sdk）：入站自动转 OpenAI 补全，响应按 Anthropic Message / 事件流回写 |
 | `POST /v1/messages/count_tokens` | `x-api-key` 或 Bearer | Anthropic 上下文预算探测（按字符数 /4 粗略估算，无真实分词） |
 | `POST /v1/responses` | Bearer | **OpenAI Responses 协议**（Codex CLI）：`instructions`/`input`/`tools` 转 OpenAI messages，响应按 `response.*` 事件流回写 |
+| `POST /v1/search/messages` | `x-api-key` / Bearer | **Anthropic 服务端联网搜索协议**：直接返回 `server_tool_use`、`web_search_tool_result` 与 `text`；失败带 `X-Should-Retry: false` |
+| `POST /mcp` | Bearer / `x-api-key` | **MCP Streamable HTTP**：提供 `web_search` 工具，供 Codex 等支持 MCP 的客户端联网搜索 |
 | `POST /v1beta/models/{model}:generateContent`<br>`POST /v1beta/models/{model}:streamGenerateContent` | `x-goog-api-key` / `?key=` / Bearer | **Gemini generateContent 协议**（Google SDK / Gemini CLI）；流式默认回 JSON 数组，带 `?alt=sse` 时回 SSE |
 | `GET /v1/models` | Bearer（`api_key` 非空时） | 模型列表（纯动态拉取，缓存 1h；失败返回空列表 + 5min 负缓存）；每模型带 `context_length`/`max_output_tokens`（四级查找链：上游目录 → 内置知识表 → model.json 缓存 → models.dev）、`reasoning_supported_efforts`/`reasoning_default_effort` 思考档位及描述/标签/倍率等全字段（上游有返回时） |
 | `GET /status` | Bearer（`api_key` 非空时） | 账号状态汇总 + 每账号详情（积分/冷却/熔断/在途/粘性） |
 | `GET /healthz` | 无 | 健康检查：有 healthy 且未占满账号返回 200，否则 503；响应带身份标识（见下） |
 
-> 鉴权规则：`/v1/*` 与 `/status` 接受**主密钥**（`config.json → api_key`）或**任一启用的托管密钥**（面板「Key 管理」创建）；仅当 `api_key` 非空才校验 `Authorization: Bearer <key>`；**`api_key` 为空时上述端点直接放行**（此时托管密钥也不生效）；`/healthz` 恒无鉴权。面板 `/panel/api/*` 只认主密钥——托管密钥不能进入管理面。
+> 鉴权规则：`/v1/*`、`/mcp` 与 `/status` 接受**主密钥**（`config.json → api_key`）或**任一启用的托管密钥**（面板「Key 管理」创建）；仅当 `api_key` 非空才校验，`/v1/messages` 与 `/mcp` 同时兼容 Bearer、`x-api-key`。**`api_key` 为空时上述端点直接放行**（此时托管密钥也不生效）；`/healthz` 恒无鉴权。面板 `/panel/api/*` 只认主密钥——托管密钥不能进入管理面。
 
 `/healthz` 响应示例（200 / 503 同结构，仅状态码与计数变化）：
 
@@ -504,9 +550,9 @@ curl "http://127.0.0.1:8080/v1beta/models/<model>:generateContent?key=<api_key>"
 
 **已知边界**
 
-- 模型名**原样透传**：客户端需把模型名配置为网关支持的模型（可用 `cn:` / `global:` 前缀路由域；Gemini 从 URL 取模型名）。不认识的模型由上游如实报错。
+- 模型名默认原样透传；配置「模型路由」后按规则改写或回退。客户端可用 `cn:` / `global:` 显式指定域（Gemini 从 URL 取模型名），不认识的模型由上游如实报错。
 - Responses 的 `previous_response_id`（服务端会话续接）与 `store` **不支持**——网关无响应存储，请让客户端发送完整 `input`（Codex CLI 默认如此）。`text.format` 的 `json_schema` / `json_object` 会映射为 `response_format`。
-- Responses 的自定义工具类型（如 Codex 的 `apply_patch` custom tool）**无 Chat 等价物**，会被跳过（`shell` 等标准 function 工具正常）；`web_search` / `file_search` 等宿主工具同理。
+- Responses 的自定义工具类型（如 Codex 的 `apply_patch` custom tool）**无 Chat 等价物**，会被跳过（`shell` 等标准 function 工具正常）；`web_search` / `file_search` 等宿主工具同理，Codex 联网请接 `/mcp`。
 - Anthropic `thinking` 请求参数不转发（响应侧的 `reasoning_content` 仍会如实转成 `thinking` 块）；`count_tokens` 为字符数估算，非真实分词。
 - 多协议入口与 `/v1/chat/completions` 共用同一鉴权与请求体上限；鉴权失败按对应协议的错误信封返回（如 Anthropic 的 `{"type":"error","error":{...}}`）。
 
@@ -633,7 +679,7 @@ python3 scripts/probe_max_tokens.py   --base http://127.0.0.1:7863/v1 --key sk-x
 
 ### 出站 UA 需要改吗？官网「使用端」列如何显示为 WorkBuddy？
 
-官网「使用端」列按出站请求 UA 服务端归因。**默认已对齐官方桌面形态，无需配置**：chat / refresh / 模型列表走三段式 `WorkBuddy/5.5.4 WorkBuddy/5.5.4 CLI/2.137.1`（global 账号平台段自动切 `WorkBuddy AI`），billing / 签到域单段 `WorkBuddy/5.5.4`。需要微调版本或整体自定义时用 `upstream.client_version` / `upstream.cli_version` / `upstream.user_agent`（或环境变量 `WB2A_CLIENT_VERSION` / `WB2A_CLI_VERSION` / `WB2A_USER_AGENT`）。
+官网「使用端」列按出站请求 UA 服务端归因。**默认已对齐当前官方桌面形态，无需配置**：CN 桌面端 `5.13.1` / CLI `2.185.0`，Global `5.12.4` / `2.181.0`。聊天、刷新、模型目录使用内置 CLI UA；积分 / 签到使用 AuthService 的 `axios/1.16.1`；登录 / 上报使用桌面后台服务 UA。需要微调版本或整体自定义时用 `upstream.client_version` / `upstream.cli_version` / `upstream.user_agent`（或环境变量 `WB2A_CLIENT_VERSION` / `WB2A_CLI_VERSION` / `WB2A_USER_AGENT`）。
 
 ## 免责声明
 
