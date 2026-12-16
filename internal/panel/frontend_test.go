@@ -302,6 +302,23 @@ func TestAppJSSyntax(t *testing.T) {
 	}
 }
 
+// The embedded console must load before sign-in, including the artwork referenced by CSS.
+func TestConsoleAssets(t *testing.T) {
+	p := newTestPanel()
+	for _, asset := range []struct{ name, contentType string }{
+		{"console.css", "text/css"},
+		{"mark.svg", "image/svg+xml"},
+		{"gateway.svg", "image/svg+xml"},
+		{"empty.svg", "image/svg+xml"},
+	} {
+		rec := httptest.NewRecorder()
+		p.ServeHTTP(rec, httptest.NewRequest("GET", "/panel/ui/"+asset.name, nil))
+		if rec.Code != 200 || rec.Body.Len() == 0 || !strings.HasPrefix(rec.Header().Get("Content-Type"), asset.contentType) {
+			t.Errorf("%s: status=%d type=%q size=%d", asset.name, rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len())
+		}
+	}
+}
+
 // TestIndexHTMLNoInlineScript index.html 不得含内联 <script> 块：
 // 严格 CSP（script-src 'self'）会拦截内联脚本，页面将完全不可用。
 // 外链形式 <script src="..."> 允许。
@@ -388,7 +405,7 @@ func TestAppJSTopLevelSmoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	hf.Close()
-	for _, hash := range []string{"#taskscenter", "#accounts", "#usage", "#models", "#config", "#logs", "#packages", "#keys"} {
+	for _, hash := range []string{"#taskscenter", "#accounts", "#usage", "#models", "#config", "#logs", "#packages", "#keys", "#calls"} {
 		cmd := exec.Command(node, hf.Name(), "app.js")
 		cmd.Dir = "." // 测试工作目录 = internal/panel
 		cmd.Env = append(os.Environ(), "SMOKE_HASH="+hash)

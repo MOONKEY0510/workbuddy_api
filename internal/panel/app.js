@@ -6,13 +6,15 @@ let view = 'accounts';
 let overviewData = null, cfgLoaded = null;
 let logPin = true, loginState = null, loginTimer = null;
 let refTimer = null;
+let routesDirty = false;
 
 const $ = id => document.getElementById(id);
 
 /* ── 主题 ─────────────────────────────────────────────────────────── */
 /* 两态翻转（浅/深），首次访问跟随系统偏好；点击总是切换可见外观，符合直觉。 */
+const systemTheme = matchMedia('(prefers-color-scheme: light)');
 function effTheme() {
-  return theme === 'auto' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : theme;
+  return theme === 'auto' ? (systemTheme.matches ? 'light' : 'dark') : theme;
 }
 function applyTheme() {
   const eff = effTheme();
@@ -22,7 +24,7 @@ function applyTheme() {
     : '<path d="M13.2 9.6A5.6 5.6 0 0 1 6.4 2.8a5.6 5.6 0 1 0 6.8 6.8z"/>';
   $('btnTheme').title = eff === 'light' ? '切换到深色' : '切换到浅色';
 }
-addEventListener('change', applyTheme);
+systemTheme.addEventListener('change', applyTheme);
 $('btnTheme').onclick = () => {
   theme = effTheme() === 'light' ? 'dark' : 'light';
   localStorage.setItem(LS_THEME, theme);
@@ -34,7 +36,7 @@ applyTheme();
 async function api(path, opts = {}) {
   const h = Object.assign({}, opts.headers || {});
   const k = localStorage.getItem(LS_KEY);
-  if (k) h['Authorization'] = 'Bearer ' + k;
+  if (k && !h.Authorization) h.Authorization = 'Bearer ' + k;
   if (opts.body) h['Content-Type'] = 'application/json';
   const r = await fetch('/panel/api/' + path, Object.assign({}, opts, { headers: h }));
   if (r.status === 401) { openKey(); throw new Error('密钥无效或未填写'); }
@@ -199,59 +201,196 @@ function formatRate(rate) {
 }
 
 /* ── 密钥门 ───────────────────────────────────────────────────────── */
-function openKey() { $('keyVeil').classList.add('on'); setTimeout(() => $('keyInput').focus(), 60); }
+function openKey() {
+  if ($('keyVeil').classList.contains('on')) return;
+  setDrawer(false);
+  $('keyVeil').classList.add('on');
+  $('shell').inert = true;
+  $('keyInput').focus();
+}
+function showKey(visible) {
+  $('keyInput').type = visible ? 'text' : 'password';
+  $('toggleKey').setAttribute('aria-pressed', String(visible));
+  $('toggleKey').setAttribute('aria-label', visible ? '隐藏密钥' : '显示密钥');
+}
+$('toggleKey').onclick = () => showKey($('keyInput').type === 'password');
 $('btnKey').onclick = async () => {
   const v = $('keyInput').value.trim();
-  if (!v) return;
-  localStorage.setItem(LS_KEY, v);
+  if (!v) { $('keyInput').focus(); return; }
+  if ($('btnKey').disabled) return;
+  $('btnKey').disabled = true;
+  $('keyErr').hidden = true;
   try {
-    await api('overview');
-    $('keyErr').hidden = true;
+    await api('overview', {headers: {Authorization: 'Bearer ' + v}});
+    localStorage.setItem(LS_KEY, v);
+    $('keyInput').value = '';
+    showKey(false);
     $('keyVeil').classList.remove('on');
+    $('shell').inert = false;
+    go(view);
     start();
-  } catch (e) { $('keyErr').hidden = false; }
+  } catch (e) {
+    $('keyErr').textContent = e.message;
+    $('keyErr').hidden = false;
+  } finally { $('btnKey').disabled = false; }
 };
 $('keyInput').addEventListener('keydown', e => { if (e.key === 'Enter') $('btnKey').click(); });
 
-/* ── 路由 ─────────────────────────────────────────────────────────── */
-const TITLES = { accounts: '账号池', usage: '用量', calls: '调用记录', packages: '积分构成', taskscenter: '任务中心', models: '模型与档位', keys: 'Key 管理', config: '配置', logs: '运行日志' };
+/* ── 导航 ────────────────────────────────────────────────────────── */
+const TITLES = { accounts: '账号池', usage: '用量分析', calls: '调用记录', packages: '积分构成', taskscenter: '任务中心', models: '模型与档位', keys: '密钥管理', config: '系统配置', logs: '运行日志' };
+const narrowNav = matchMedia('(max-width: 900px)');
+let compactNav = localStorage.getItem('wb2api.compact') === '1';
+function setDrawer(open) {
+  const mobile = narrowNav.matches;
+  const drawer = mobile && open;
+  $('shell').classList.toggle('compact', !mobile && compactNav);
+  $('shell').classList.toggle('nav-open', drawer);
+  $('main').inert = drawer;
+  $('navToggle').setAttribute('aria-expanded', String(mobile ? drawer : !compactNav));
+  if (drawer) $('navClose').focus();
+}
+$('navToggle').onclick = () => {
+  if (!narrowNav.matches) {
+    compactNav = !compactNav;
+    localStorage.setItem('wb2api.compact', compactNav ? '1' : '0');
+  }
+  setDrawer(true);
+};
+$('navClose').onclick = $('navShade').onclick = () => { setDrawer(false); $('navToggle').focus(); };
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && $('shell').classList.contains('nav-open')) $('navClose').click();
+});
+narrowNav.addEventListener('change', () => setDrawer(false));
+setDrawer(false);
 function go(v) {
   view = v;
+  setDrawer(false);
   document.querySelectorAll('.view').forEach(s => s.hidden = s.id !== 'view-' + v);
-  document.querySelectorAll('.nav a').forEach(a => a.classList.toggle('on', a.dataset.view === v));
+  document.querySelectorAll('.nav a').forEach(a => {
+    a.classList.toggle('on', a.dataset.view === v);
+    if (a.dataset.view === v) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  });
   $('ttl').textContent = TITLES[v];
-  if (v === 'models' && !$('mdBody').children.length) loadModels();
+  document.title = TITLES[v] + ' · WorkBuddy2API';
+  if (v === 'models') {
+    if (!routesDirty) loadRouting();
+    loadModels();
+  }
   if (v === 'config') loadConfig();
   if (v === 'logs') loadLogs();
   if (v === 'usage') loadUsage();
   if (v === 'calls') loadCalls();
   if (v === 'packages') loadPackages();
   if (v === 'taskscenter') reattachQueueView();
-  if (v === 'keys') loadKeys();
+  if (v === 'keys') { loadGroups(); loadKeys(); }
 }
-document.querySelectorAll('.nav a').forEach(a => a.onclick = e => { e.preventDefault(); go(a.dataset.view); history.replaceState(null, '', '#' + a.dataset.view); });
-go((location.hash || '#accounts').slice(1) in TITLES ? (location.hash || '#accounts').slice(1) : 'accounts');
+document.querySelectorAll('a[data-view]').forEach(a => a.onclick = e => {
+  if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+  e.preventDefault();
+  go(a.dataset.view);
+  history.replaceState(null, '', '#' + a.dataset.view);
+  window.scrollTo(0, 0);
+});
 
 /* ── 账号池 ───────────────────────────────────────────────────────── */
-function renderAccounts(list) {
+let accountFilter = 'all';
+const accountSelected = new Set();
+function accountGroupsOf(s) {
+  return Array.isArray(s.groups) ? s.groups : [];
+}
+function accountGroupName(id) {
+  const groups = (overviewData && overviewData.groups) || [];
+  const hit = groups.find(g => g.id === id);
+  return hit ? hit.name : id;
+}
+function syncAccountSelectionUI() {
+  const rows = [...document.querySelectorAll('#accBody input[data-acc-select]')];
+  const chosen = rows.filter(input => accountSelected.has(input.value)).length;
+  $('accSelected').textContent = '已选 ' + chosen + ' 个账号';
+  $('btnBulkClear').disabled = chosen === 0;
+  $('btnBulkOpen').disabled = chosen === 0;
+  $('accSelectAll').checked = rows.length > 0 && chosen === rows.length;
+  $('accSelectAll').indeterminate = chosen > 0 && chosen < rows.length;
+}
+function accountVisibleUIDs() {
+  return [...document.querySelectorAll('#accBody input[data-acc-select]')].map(input => input.value);
+}
+function accountTimers(s, now) {
+  const bl = Math.max(0, (Date.parse(s.breaker_until) - now) / 1000 || 0);
+  const dg = Math.max(0, (Date.parse(s.degrade_until) - now) / 1000 || 0);
+  const cool = Math.max(s.cool_remaining_sec || 0, bl, dg);
+  return { bl, dg, cool, state: s.disabled ? 'bad' : (s.cooling || cool > 0 ? 'warn' : 'good') };
+}
+function matchesAccount(s, state, filter, query) {
+  if (filter !== 'all' && state !== filter) return false;
+  const groupFilter = ($('accGroupFilter') && $('accGroupFilter').value) || '';
+  if (groupFilter && !accountGroupsOf(s).includes(groupFilter)) return false;
+  return !query || [s.nickname, s.uid].some(v => v && v.toLowerCase().includes(query));
+}
+function filterAccounts(state) {
+  accountFilter = state;
+  document.querySelectorAll('#view-accounts [data-state]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.state === state)));
+  if (overviewData) renderAccounts(overviewData.accounts || []);
+}
+document.querySelectorAll('#view-accounts [data-state]').forEach(b => b.onclick = () => filterAccounts(b.dataset.state));
+$('accountSearch').oninput = () => filterAccounts(accountFilter);
+$('accGroupFilter').onchange = () => filterAccounts(accountFilter);
+$('accSelectAll').onchange = () => {
+  const checked = $('accSelectAll').checked;
+  document.querySelectorAll('#accBody input[data-acc-select]').forEach(input => {
+    if (checked) accountSelected.add(input.value); else accountSelected.delete(input.value);
+    input.checked = checked;
+  });
+  syncAccountSelectionUI();
+};
+$('btnBulkClear').onclick = () => { accountSelected.clear(); renderAccounts((overviewData && overviewData.accounts) || []); };
+$('btnBulkOpen').onclick = () => openAccountSettings('');
+$('clearFilter').onclick = () => { $('accountSearch').value = ''; filterAccounts('all'); };
+$('emptyAdd').onclick = openAdd;
+
+function renderDistribution(d) {
+  const percent = n => d.total ? Math.round(n / d.total * 100) + '%' : '—';
+  $('pctHealthy').textContent = percent(d.healthy);
+  $('pctCooling').textContent = percent(d.cooling);
+  $('pctDisabled').textContent = percent(d.disabled);
+  $('accPercent').textContent = '可用率 ' + percent(d.healthy);
+  const good = d.total ? d.healthy * 100 / d.total : 0;
+  const cooling = d.total ? (d.healthy + d.cooling) * 100 / d.total : 0;
+  $('donut').style.background = d.total
+    ? 'conic-gradient(var(--green) 0 ' + good + '%, var(--orange) ' + good + '% ' + cooling + '%, var(--red) ' + cooling + '% 100%)'
+    : '';
+  $('sFlight').textContent = (d.accounts || []).reduce((n, s) => n + (s.in_flight || 0), 0);
+}
+
+function renderAccounts(all) {
   const tb = $('accBody');
+  const query = $('accountSearch').value.trim().toLowerCase();
+  const now = Date.now();
+  const list = all.map(s => ({ s, ...accountTimers(s, now) }))
+    .filter(({ s, state }) => matchesAccount(s, state, accountFilter, query));
+  $('accCount').textContent = list.length === all.length ? String(all.length) : list.length + ' / ' + all.length;
+  $('poolEmpty').hidden = list.length > 0;
   if (!list.length) {
-    tb.innerHTML = '<tr><td colspan="9"><div class="empty"><div class="big">账号池是空的</div>点击右上角「添加账号」，用浏览器登录一个 WorkBuddy 账号</div></td></tr>';
+    tb.innerHTML = '';
+    const filtered = !!query || accountFilter !== 'all';
+    $('emptyTitle').textContent = filtered ? '没有匹配的账号' : '还没有账号';
+    $('emptyHint').textContent = filtered ? '试试其他昵称、UID 或账号状态。' : '登录 WorkBuddy 或导入本地文件，添加第一个账号。';
+    $('clearFilter').hidden = !filtered;
+    $('emptyAdd').hidden = filtered;
+    syncAccountSelectionUI();
     return;
   }
-  // 有总额度（credits_total）→ 进度条按自身 剩余/总额 百分比；旧数据无总额 → 退回池内最高=100%
-  const maxCred = Math.max(1, ...list.map(s => s.credits || 0));
-  tb.innerHTML = list.map(s => {
-    const bl = (new Date(s.breaker_until || 0) - Date.now()) / 1000;
-    const dg = (new Date(s.degrade_until || 0) - Date.now()) / 1000;
-    const cool = Math.max(s.cool_remaining_sec || 0, bl > 0 ? bl : 0, dg > 0 ? dg : 0);
+  // 筛选前后同一账号的积分条尺度保持一致。
+  const maxCred = Math.max(1, ...all.map(s => s.credits || 0));
+  tb.innerHTML = list.map(({ s, state, bl, dg, cool }) => {
     // 模型级限额台账（6004）：账号整体可用、只是这些模型被上游按模型维度限流——
     // 单独标出（含恢复时刻），避免误读成"整个号被停"；到期自动回到该模型的调度。
     const rlm = (s.rate_limited_models || []).filter(r => r.model);
     const rlmTip = rlm.map(r => r.model + '：' + hmClock(r.until) + ' 恢复' + (r.reason ? '（' + r.reason + '）' : '')).join('\n');
     let cls = '', tag;
     if (s.disabled) { cls = 'off'; tag = '<span class="tag bad">已禁用</span>'; }
-    else if (cool > 0) {
+    else if (state === 'warn') {
       cls = 'cool';
       const kind = bl > Math.max(s.cool_remaining_sec || 0, dg > 0 ? dg : 0) ? '熔断'
         : (dg > (s.cool_remaining_sec || 0) ? '连败降权' : (s.cool_kind === 'hard_credit' ? '积分冷却' : '限流冷却'));
@@ -271,7 +410,17 @@ function renderAccounts(list) {
     const rlmNote = rlm.length
       ? '<div class="rlm-box" title="' + esc(rlmTip) + '"><span class="rlm-cap">限流</span>' + rlmRows(rlm) + '</div>'
       : '';
-    const short = s.uid.length > 16 ? s.uid.slice(0, 16) + '…' : s.uid;
+    const short = s.uid.length > 12 ? s.uid.slice(0, 5) + '…' + s.uid.slice(-5) : s.uid;
+    const nickname = (s.nickname || '').trim();
+    const initial = Array.from(nickname || s.uid)[0] || '?';
+    const realmTag = s.realm === 'global' ? '<span class="realm-tag">国际版</span>' : '';
+    const groupTags = accountGroupsOf(s).map(id =>
+      '<span class="tag mute">' + esc(accountGroupName(id)) + '</span>').join('');
+    const blockedTags = (s.blocked_models || []).length
+      ? '<span class="tag warn" title="' + esc((s.blocked_models || []).map(b => b.model + (b.reason ? ' · ' + b.reason : '')).join('\n')) + '">屏蔽 ' + (s.blocked_models || []).length + ' 个模型</span>'
+      : '';
+    const priorityTag = s.priority ? '<span class="tag mute">优先级 ' + esc(String(s.priority)) + '</span>' : '';
+    const pausedTag = s.paused ? '<span class="tag warn">已暂停</span>' : '';
     const cred = s.credits == null ? '—' : (s.credits_total > 0 ? s.credits + '<span class="of">/' + s.credits_total + '</span>' : String(s.credits));
     const pct = s.credits_total > 0
       ? Math.min(100, Math.round((s.credits || 0) / s.credits_total * 100))
@@ -284,7 +433,7 @@ function renderAccounts(list) {
       credTip += '\n实测单价（credits/1K）：\n' + costs.map(c =>
         '  ' + c.model + '：' + (c.cost_per_1k <= 0 ? '免费' : c.cost_per_1k)).join('\n');
     }
-    const frozen = s.disabled || cool > 0;
+    const frozen = state !== 'good';
     const tu = s.token_usage || {};
     const req = tu.request_count || 0;
     const totalTok = formatTokenCount(tu.total_tokens);
@@ -293,20 +442,25 @@ function renderAccounts(list) {
     const rate = formatRate(tu.last_tokens_per_second);
     const usageTitle = '最近一次：' + req + ' 次 / ' + totalTok + ' / 延迟 ' + latency + ' / ' + rate;
     return '<tr class="' + cls + '" title="uid: ' + esc(s.uid) + '">' +
-      '<td class="mark" aria-hidden="true"><i></i></td>' +
-      '<td class="who"><div class="nm">' + (s.nickname ? esc(s.nickname) : '<span style="color:var(--ink-3)">未命名</span>') + (s.realm === 'global' ? ' <span class="realm-tag">国际版</span>' : '') + '</div><div class="id">' + esc(short) + '</div></td>' +
+      '<td class="mark"><input type="checkbox" data-acc-select value="' + esc(s.uid) + '"' + (accountSelected.has(s.uid) ? ' checked' : '') + ' aria-label="选择账号 ' + esc(nickname || s.uid) + '"></td>' +
+      '<td class="who"><div class="account-name">' +
+        '<span class="account-avatar" aria-hidden="true">' + esc(initial) + '</span>' +
+        '<div><div class="nm">' + esc(nickname || '未命名') + realmTag + pausedTag + priorityTag + groupTags + blockedTags + '</div>' +
+        '<div class="id">' + esc(short) + '</div></div>' +
+      '</div></td>' +
       '<td>' + tag + note + rlmNote + '</td>' +
-      '<td class="cred" title="' + esc(credTip) + '"><div class="n">' + cred + '</div><div class="bar"><i style="width:' + pct + '%"></i></div></td>' +
-      '<td class="num">' + (s.success_count || 0) + ' <span style="color:var(--ink-3)">/</span> <span style="color:var(--bad)">' + (s.err_total || 0) + '</span></td>' +
-      '<td class="num">' + (s.in_flight || 0) + '</td>' +
-      '<td class="num usage-cell" title="' + esc(usageTitle) + '"><span class="usage-line" aria-label="' + esc(usageTitle) + '">' +
+      '<td data-label="积分" class="cred" title="' + esc(credTip) + '"><div class="n">' + cred + '</div><div class="bar"><i style="width:' + pct + '%"></i></div></td>' +
+      '<td data-label="成功 / 失败" class="num">' + (s.success_count || 0) + ' <span style="color:var(--ink-3)">/</span> <span style="color:var(--bad)">' + (s.err_total || 0) + '</span></td>' +
+      '<td data-label="在途" class="num">' + (s.in_flight || 0) + '</td>' +
+      '<td data-label="用量" class="num usage-cell" title="' + esc(usageTitle) + '"><span class="usage-line" aria-label="' + esc(usageTitle) + '">' +
         '<span class="usage-item usage-count"><b>' + req + '</b><em>次</em></span>' +
         '<span class="usage-item usage-total"><b>' + totalTok + '</b>' + totalTokUnit + '</span>' +
         '<span class="usage-item usage-latency"><b>' + latency + '</b></span>' +
         '<span class="usage-item usage-rate"><b>' + rate + '</b></span>' +
       '</span></td>' +
-      '<td class="num" style="color:var(--ink-3)">' + ago(s.last_success) + '</td>' +
+      '<td data-label="最近成功" class="num" style="color:var(--ink-3)">' + ago(s.last_success) + '</td>' +
       '<td class="acts">' +
+        '<button class="xs ghost" data-a="settings" data-u="' + esc(s.uid) + '">设置</button>' +
         '<button class="xs ghost" data-a="checkin" data-u="' + esc(s.uid) + '">签到</button>' +
         '<button class="xs ghost" data-a="balance" data-u="' + esc(s.uid) + '">余额</button>' +
         '<button class="xs ghost" data-a="tasks" data-u="' + esc(s.uid) + '">任务</button>' +
@@ -315,6 +469,7 @@ function renderAccounts(list) {
         '<button class="xs ghost danger" data-a="remove" data-u="' + esc(s.uid) + '">移除</button>' +
       '</td></tr>';
   }).join('');
+  syncAccountSelectionUI();
 }
 
 async function loadOverview(quiet) {
@@ -325,29 +480,45 @@ async function loadOverview(quiet) {
     $('sHealthy').textContent = d.healthy;
     $('sCooling').textContent = d.cooling;
     $('sDisabled').textContent = d.disabled;
-    const remSum = (d.accounts || []).reduce((a, s) => a + (s.credits || 0), 0);
-  const totSum = (d.accounts || []).reduce((a, s) => a + (s.credits_total || 0), 0);
-  // innerHTML 而非 textContent："/ 总额"用小号弱化样式（.of），窄卡放得下。
-  // remSum/totSum 都是本服务返回的数字，无注入面。
-  $('sCredits').innerHTML = totSum > 0 ? remSum + ' <span class="of">/ ' + totSum + '</span>' : String(remSum);
+    const enabled = (d.accounts || []).filter(s => !s.disabled);
+    const remSum = enabled.reduce((a, s) => a + (s.credits || 0), 0);
+    const totSum = enabled.reduce((a, s) => a + (s.credits_total || 0), 0);
+    $('creditRemaining').textContent = remSum.toLocaleString('zh-CN');
+    $('creditTotal').hidden = totSum <= 0;
+    $('creditTotal').textContent = '/ ' + totSum.toLocaleString('zh-CN');
     $('sSticky').textContent = d.sticky_sessions;
-    $('navSub').textContent = 'v' + d.version;
+    renderDistribution(d);
+    const groupSelect = $('accGroupFilter');
+    const currentGroup = groupSelect.value;
+    groupSelect.innerHTML = '<option value="">全部分组</option>' +
+      ((d.groups || []).map(g => '<option value="' + esc(g.id) + '">' + esc(g.name) + '</option>').join(''));
+    groupSelect.value = currentGroup;
+    if (groupSelect.value !== currentGroup) groupSelect.value = '';
+    if (groupSelect._sync) groupSelect._sync();
     $('navVer').textContent = 'v' + d.version;
     $('navRedis').textContent = d.redis_mode === 'upstash' ? 'Redis 镜像' : '本地内存';
     $('navState').textContent = d.healthy > 0 ? '服务正常' : (d.total ? '无可用账号' : '待添加账号');
     const p = $('navPulse');
-    p.className = 'pulse' + (d.healthy > 0 ? '' : (d.total ? ' warn' : ' bad'));
+    p.className = 'pulse' + (d.healthy > 0 ? '' : ' warn');
+    p.title = $('navState').textContent;
     $('accNote').textContent = d.in_flight_full ? d.in_flight_full + ' 个账号在途占满' : '';
     const up = Math.floor(d.uptime_sec);
-    $('subMeta').textContent = '运行 ' + (up >= 86400 ? Math.floor(up / 86400) + ' 天 ' : '') + Math.floor(up % 86400 / 3600) + ' 时 ' + Math.floor(up % 3600 / 60) + ' 分';
+    $('subMeta').textContent = '已运行 ' + (up >= 86400 ? Math.floor(up / 86400) + ' 天 ' : '') + Math.floor(up % 86400 / 3600) + ' 小时 ' + Math.floor(up % 3600 / 60) + ' 分钟';
     renderAccounts(d.accounts || []);
   } catch (e) { if (!quiet) toast(e.message, 'err'); }
 }
 
 $('accBody').addEventListener('click', async ev => {
+  const check = ev.target.closest('input[data-acc-select]');
+  if (check) {
+    if (check.checked) accountSelected.add(check.value); else accountSelected.delete(check.value);
+    syncAccountSelectionUI();
+    return;
+  }
   const b = ev.target.closest('button[data-a]');
   if (!b) return;
   const u = b.dataset.u, a = b.dataset.a;
+  if (a === 'settings') { openAccountSettings(u); return; }
   if (a === 'remove' && !(await ask('移除账号将删除池状态与 auths/ 下的凭证文件，且不可恢复。确认移除？', '移除'))) return;
   if (a === 'disable' && !(await ask('禁用后该账号不再参与选号，需手动解冻才能恢复。确认禁用？', '禁用'))) return;
   b.disabled = true;
@@ -390,6 +561,146 @@ $('btnActivityAll').onclick = async () => {
   try { await api('activity_all', { method: 'POST' }); toast('活跃上报已开始，结果见日志', 'ok'); }
   catch (e) { toast(e.message, 'err'); }
 };
+
+/* ── 账号治理：单号设置与批量操作 ───────────────────────────────── */
+function groupOptions(selected = []) {
+  const groups = (overviewData && overviewData.groups) || [];
+  return groups.map(group => '<option value="' + esc(group.id) + '"' +
+    (selected.includes(group.id) ? ' selected' : '') + '>' + esc(group.name) + '</option>').join('');
+}
+function openAccountSettings(uid) {
+  if (!overviewData) return;
+  const bulk = !uid;
+  $('asBulk').hidden = !bulk;
+  $('asUID').value = uid || '';
+  $('asTitle').textContent = bulk ? '批量设置（' + accountSelected.size + ' 个账号）' : '账号设置';
+  $('asHint').textContent = bulk
+    ? '只修改填写的字段；分组为追加，优先级留空表示不修改。'
+    : '调整暂停、优先级、分组和此账号不接收的模型。保存后立即参与调度。';
+  const account = bulk ? null : (overviewData.accounts || []).find(s => s.uid === uid);
+  if (!bulk && !account) return;
+  $('asPaused').checked = !!account?.paused;
+  $('asPriority').value = account ? String(account.priority || 0) : '';
+  $('asGroup').innerHTML = groupOptions(account ? accountGroupsOf(account) : []);
+  $('asGroup').disabled = !bulk;
+  $('asGroup').title = bulk ? '批量时使用下方「加入分组」' : '可按住 Ctrl/⌘ 多选分组';
+  $('asBlocked').value = account ? (account.blocked_models || []).map(item => item.model).join(', ') : '';
+  $('asBlocked').disabled = bulk;
+  $('asBulkPause').checked = false;
+  $('asBulkPriority').value = '';
+  $('asBulkGroup').innerHTML = '<option value="">不修改分组</option>' + groupOptions([]);
+  $('accountSettingsVeil').classList.add('on');
+}
+function closeAccountSettings() { $('accountSettingsVeil').classList.remove('on'); }
+$('asCancel').onclick = closeAccountSettings;
+$('asSave').onclick = async () => {
+  const uid = $('asUID').value;
+  const button = $('asSave');
+  button.disabled = true;
+  try {
+    if (uid) {
+      const priority = Number($('asPriority').value || 0);
+      if (!Number.isInteger(priority) || priority < 0 || priority > 99) throw new Error('优先级需为 0 到 99 的整数');
+      await api('accounts/' + encodeURIComponent(uid) + '/settings', {
+        method: 'POST',
+        body: JSON.stringify({
+          paused: $('asPaused').checked,
+          priority,
+          groups: [...$('asGroup').selectedOptions].map(o => o.value),
+          blocked_models: routeNames($('asBlocked').value),
+        }),
+      });
+      toast('账号设置已保存', 'ok');
+    } else {
+      const uids = [...accountSelected];
+      const priorityText = $('asBulkPriority').value.trim();
+      const priority = priorityText === '' ? null : Number(priorityText);
+      if (priority !== null && (!Number.isInteger(priority) || priority < 0 || priority > 99)) throw new Error('优先级需为 0 到 99 的整数');
+      const groupID = $('asBulkGroup').value;
+      if (!$('asBulkPause').checked && priority === null && !groupID) throw new Error('请至少选择一项要批量修改的设置');
+      if ($('asBulkPause').checked) await api('accounts/batch', { method: 'POST', body: JSON.stringify({ action: 'pause', uids }) });
+      if (priority !== null) await api('accounts/batch', { method: 'POST', body: JSON.stringify({ action: 'priority', priority, uids }) });
+      if (groupID) await api('accounts/batch', { method: 'POST', body: JSON.stringify({ action: 'join_group', group_id: groupID, uids }) });
+      toast('已更新 ' + uids.length + ' 个账号', 'ok');
+    }
+    closeAccountSettings();
+    await loadOverview(true);
+  } catch (e) { toast(e.message, 'err'); }
+  finally { button.disabled = false; }
+};
+
+/* ── 分组管理 ─────────────────────────────────────────────────────── */
+async function loadGroups() {
+  if (!$('groupsGrid')) return;
+  try {
+    const d = await api('groups');
+    renderGroups(d.groups || []);
+  } catch (e) { toast(e.message, 'err'); }
+}
+function renderGroups(groups) {
+  $('groupsNote').textContent = groups.length ? groups.length + ' 个分组' : '暂无分组';
+  $('groupsGrid').innerHTML = groups.length ? groups.map(g =>
+    '<div class="manage-card"><div class="manage-head"><b>' + esc(g.name) + '</b><span class="tag mute">' + (g.accounts || 0) + ' 个账号</span></div>' +
+    '<div class="note">' + esc(g.note || '未填写备注') + '</div>' +
+    '<div class="tagline">' + ((g.blocked_models || []).length
+      ? (g.blocked_models || []).map(m => '<span class="tag warn">' + esc(m) + '</span>').join('')
+      : '<span class="tag ok">未屏蔽模型</span>') + '</div>' +
+    '<div class="manage-actions"><button class="xs" data-a="edit" data-id="' + esc(g.id) + '">编辑</button>' +
+    '<button class="xs danger ghost" data-a="remove" data-id="' + esc(g.id) + '">删除</button></div></div>').join('')
+    : '<div class="empty">还没有分组。创建分组后，可在账号设置和密钥策略中限制账号范围。</div>';
+}
+function openGroupEditor(id = '') {
+  const group = ((overviewData && overviewData.groups) || []).find(g => g.id === id);
+  $('groupEditID').value = group ? group.id : '';
+  $('groupTitle').textContent = group ? '编辑分组' : '新建分组';
+  $('groupName').value = group ? group.name : '';
+  $('groupNote').value = group ? (group.note || '') : '';
+  $('groupBlocked').value = group ? (group.blocked_models || []).join(', ') : '';
+  $('groupErr').hidden = true;
+  $('groupVeil').classList.add('on');
+  setTimeout(() => $('groupName').focus(), 50);
+}
+function closeGroupEditor() { $('groupVeil').classList.remove('on'); }
+$('btnGroupCreate').onclick = () => openGroupEditor('');
+$('groupCancel').onclick = closeGroupEditor;
+$('groupSave').onclick = async () => {
+  const id = $('groupEditID').value;
+  const payload = {
+    name: $('groupName').value.trim(),
+    note: $('groupNote').value.trim(),
+    blocked_models: routeNames($('groupBlocked').value),
+  };
+  if (!payload.name) { $('groupErr').hidden = false; $('groupErr').textContent = '请填写分组名称'; return; }
+  $('groupSave').disabled = true;
+  try {
+    await api(id ? 'groups/' + encodeURIComponent(id) + '/update' : 'groups', {
+      method: 'POST', body: JSON.stringify(payload),
+    });
+    toast(id ? '分组已更新' : '分组已创建', 'ok');
+    closeGroupEditor();
+    await loadGroups();
+    await loadOverview(true);
+  } catch (e) {
+    $('groupErr').hidden = false;
+    $('groupErr').textContent = e.message;
+  } finally { $('groupSave').disabled = false; }
+};
+$('groupsGrid').addEventListener('click', async ev => {
+  const b = ev.target.closest('button[data-a]');
+  if (!b) return;
+  if (b.dataset.a === 'edit') { openGroupEditor(b.dataset.id); return; }
+  if (b.dataset.a === 'remove') {
+    if (!(await ask('删除分组后，账号和密钥上的分组关联会同时移除。确认删除？', '删除'))) return;
+    b.disabled = true;
+    try {
+      await api('groups/' + encodeURIComponent(b.dataset.id) + '/delete', { method: 'POST' });
+      toast('分组已删除', 'ok');
+      await loadGroups();
+      await loadOverview(true);
+    } catch (e) { toast(e.message, 'err'); }
+    finally { b.disabled = false; }
+  }
+});
 
 /* ── 模型 ─────────────────────────────────────────────────────────── */
 /* 实测上限标注：scripts/probe_max_tokens.py --panel-out 写入探测结果，
@@ -441,6 +752,101 @@ function rateCell(m) {
   return m.credits ? esc(m.credits) : '—';
 }
 
+function routeNames(text) {
+  return text.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+}
+function routeRow(rule) {
+  const targets = rule.target ? [rule.target] : rule.targets || [];
+  return '<div class="route-row">' +
+    '<label class="fld"><span class="lb">客户端模型名</span><input data-match placeholder="claude-*" value="' + esc(rule.match) + '" autocomplete="off"></label>' +
+    '<label class="fld"><span class="lb">目标模型 · 从左到右</span><input data-targets list="routeOptions" placeholder="cn:glm-5.2, global:glm-5.2" value="' + esc(targets.join(', ')) + '" autocomplete="off"></label>' +
+    '<label class="route-toggle"><input type="checkbox" data-override' + (rule.override_catalog ? ' checked' : '') + '>覆盖目录</label>' +
+    '<div class="route-tools"><button class="xs" data-move="up" aria-label="上移规则">↑</button><button class="xs" data-move="down" aria-label="下移规则">↓</button>' +
+    '<button class="xs danger ghost" data-move="delete">删除</button></div></div>';
+}
+function routeMessage(message, error = false) {
+  $('routeResult').textContent = message;
+  $('routeResult').dataset.error = String(error);
+}
+function routeControls(busy) {
+  $('routeFields').disabled = busy;
+  $('routeRefresh').disabled = busy;
+  $('routeAdd').disabled = busy;
+  $('routeSave').disabled = busy || !routesDirty;
+  $('routeEmpty').hidden = $('routeRows').children.length > 0;
+  for (const row of $('routeRows').children) {
+    row.querySelector('[data-move="up"]').disabled = !row.previousElementSibling;
+    row.querySelector('[data-move="down"]').disabled = !row.nextElementSibling;
+  }
+}
+function routeChanged() {
+  routesDirty = true;
+  routeControls(false);
+  routeMessage('更改尚未保存');
+}
+async function loadRouting() {
+  if ($('routeRefresh').disabled) return;
+  if (routesDirty && !(await ask('重新加载会丢弃尚未保存的路由修改。继续吗？', '重新加载'))) return;
+  routeControls(true);
+  try {
+    const { config } = await api('routing');
+    $('routeRows').innerHTML = (config.model_routes || []).map(routeRow).join('');
+    $('hiddenModels').value = (config.models.hidden || []).join(', ');
+    $('blockedModels').value = (config.models.blocked || []).join(', ');
+    routesDirty = false;
+    routeControls(false);
+    routeMessage('规则保存后立即生效，模型名单用逗号分隔。');
+  } catch (e) {
+    $('routeRefresh').disabled = false;
+    if (routesDirty) routeControls(false);
+    routeMessage(e.message, true);
+  }
+}
+$('routeAdd').onclick = () => {
+  $('routeRows').insertAdjacentHTML('beforeend', routeRow({}));
+  routeChanged();
+  $('routeRows').lastElementChild.querySelector('[data-match]').focus();
+};
+$('routeRows').addEventListener('click', e => {
+  const btn = e.target.closest('[data-move]');
+  if (!btn) return;
+  const row = btn.closest('.route-row');
+  if (btn.dataset.move === 'delete') row.remove();
+  if (btn.dataset.move === 'up' && row.previousElementSibling) row.previousElementSibling.before(row);
+  if (btn.dataset.move === 'down' && row.nextElementSibling) row.nextElementSibling.after(row);
+  routeChanged();
+});
+$('routeFields').addEventListener('input', routeChanged);
+$('routeRefresh').onclick = loadRouting;
+$('routeSave').onclick = async () => {
+  const rules = [];
+  for (const row of $('routeRows').children) {
+    const match = row.querySelector('[data-match]').value.trim();
+    const targets = routeNames(row.querySelector('[data-targets]').value);
+    if (!match || !targets.length || targets.length > 16) {
+      routeMessage('第 ' + (rules.length + 1) + ' 条规则需填写模型名和 1 到 16 个目标。', true);
+      row.querySelector(match ? '[data-targets]' : '[data-match]').focus();
+      return;
+    }
+    rules.push({ match, targets, override_catalog: row.querySelector('[data-override]').checked });
+  }
+  const models = { hidden: routeNames($('hiddenModels').value), blocked: routeNames($('blockedModels').value) };
+  routeControls(true);
+  try {
+    await api('config', { method: 'POST', body: JSON.stringify({ model_routes: rules, models }) });
+    routesDirty = false;
+    routeMessage('已生效 · ' + rules.length + ' 条路由规则');
+    loadModels();
+  } catch (e) { routeMessage(e.message, true); }
+  finally { routeControls(false); }
+};
+$('mdBody').addEventListener('click', async e => {
+  const b = e.target.closest('[data-model-id]');
+  if (!b) return;
+  try { await copyText(b.dataset.modelId); toast('模型 ID 已复制', 'ok'); }
+  catch (_) { toast('复制失败，请手动复制模型 ID', 'err'); }
+});
+
 async function loadModels() {
   const tb = $('mdBody');
   tb.innerHTML = '<tr><td colspan="7"><div class="empty">正在向上游查询…</div></td></tr>';
@@ -448,24 +854,26 @@ async function loadModels() {
     // 探测数据是可选增强：拉取失败不影响模型列表本身
     const [d, pr] = await Promise.all([api('models'), api('model_probes').catch(() => ({}))]);
     const list = d.models || [];
+    $('routeOptions').innerHTML = list.filter(m => !m.hidden).map(m => '<option value="' + esc(m.id) + '"></option>').join('');
     if (!list.length) { tb.innerHTML = '<tr><td colspan="7"><div class="empty">上游未返回模型</div></td></tr>'; return; }
     const probes = pr.probes || {};
     const probeKeys = Object.keys(probes);
     const probeOf = id => probes[id] || probes[probeKeys.find(k => k.endsWith(':' + id))];
     tb.innerHTML = list.map(m => {
-      const eff = (m.supported_efforts || []).slice();
+      const eff = Array.isArray(m.supported_efforts) ? m.supported_efforts.slice() : [];
       if (m.can_disable_thinking && eff.length && !eff.includes('off')) eff.push('off（可关）');
       const effs = eff.length ? eff.map(e => '<span class="tag warn">' + esc(e) + '</span>').join(' ')
         : '<span style="color:var(--ink-3);font-size:12.5px">' + (m.supports_reasoning ? '固定档 · 默认 ' + esc(m.default_effort || '?') : '不支持思考') + '</span>';
       // 能力徽标：默认模型 / 工具调用 / 视觉 / 纯推理（上游目录全字段透出，缺失不显示）
       const caps = [];
+      if (m.hidden) caps.push('<span class="tag bad">已屏蔽</span>');
       if (m.is_default) caps.push('<span class="tag ok">默认</span>');
       if (m.supports_tool_call) caps.push('<span class="tag warn">工具</span>');
       if (m.supports_images) caps.push('<span class="tag warn">视觉</span>');
       if (m.supports_reasoning && !m.can_disable_thinking) caps.push('<span class="tag warn">思考常开</span>');
       const capHtml = caps.length ? '<div class="id" style="margin-top:2px">' + caps.join(' ') + '</div>' : '';
       const tip = m.description ? ' title="' + esc(m.description) + '"' : '';
-      return '<tr><td class="mark" aria-hidden="true"><i></i></td><td class="who"' + tip + '><div class="nm">' + esc(m.id) + '</div><div class="id">' + esc(m.name || '') + '</div>' + capHtml + '</td>' +
+      return '<tr><td class="mark" aria-hidden="true"><i></i></td><td class="who"' + tip + '><button class="model-copy" data-model-id="' + esc(m.id) + '" title="复制模型 ID">' + esc(m.id) + '</button><div class="id">' + esc(m.name || '') + '</div>' + capHtml + '</td>' +
         '<td class="num">' + rateCell(m) + '</td>' +
         '<td>' + (m.default_effort ? '<span class="tag ok">' + esc(m.default_effort) + '</span>' : '<span style="color:var(--ink-3)">—</span>') + '</td>' +
         '<td class="efs" style="white-space:normal">' + effs + '</td>' +
@@ -473,8 +881,10 @@ async function loadModels() {
         outCell(m, probeOf(m.id)) + '</tr>';
     }).join('');
     const hit = list.filter(m => probeOf(m.id)).length;
-    $('mdNote').textContent = list.length + ' 个模型 · 已刷新降级缓存' + (hit ? ' · ' + hit + ' 个有实测上限' : '');
+    $('mdNote').textContent = list.length + ' 个模型' + (hit ? ' · ' + hit + ' 个有实测上限' : '') + (d.warnings || []).map(s => ' · ' + s).join('');
   } catch (e) {
+    $('mdNote').textContent = '目录暂不可用';
+    $('routeOptions').innerHTML = '';
     tb.innerHTML = '<tr><td colspan="7"><div class="empty">' + esc(e.message) + '</div></td></tr>';
   }
 }
@@ -536,6 +946,7 @@ const CFG_MAP = {
   ttl: ['session_sticky', 'ttl'],
   timeout_seconds: ['upstream', 'timeout_seconds'], header_timeout_seconds: ['upstream', 'header_timeout_seconds'],
   idle_timeout_seconds: ['upstream', 'idle_timeout_seconds'], user_agent: ['upstream', 'user_agent'],
+  cache_retention: ['upstream', 'cache_retention'], tls_fingerprint: ['upstream', 'tls_fingerprint'],
   prompt_mode: ['prompt', 'mode'], prompt_file: ['prompt', 'file'],
   sanitize_blacklist_fingerprints: ['features', 'sanitize_blacklist_fingerprints'],
   session_sticky_enabled: ['session_sticky', 'enabled'],
@@ -559,6 +970,7 @@ async function loadConfig() {
       const v = dig(cfgLoaded, path);
       if (el.type === 'checkbox') el.checked = !!v;
       else if (Array.isArray(v)) el.value = v.join(', ');
+      else if (typeof v === 'boolean' && el.tagName === 'SELECT') el.value = v ? 'true' : 'false';
       else el.value = v == null ? '' : v;
     }
     markDurationFields(); // 回填后重置校验态（清掉残留红框；现值来自后端必然合法）
@@ -573,6 +985,7 @@ function collectConfig() {
     let v;
     if (el.type === 'checkbox') v = el.checked;
     else if (el.type === 'number') { v = el.value.trim() === '' ? undefined : Number(el.value); }
+    else if (el.tagName === 'SELECT' && (el.value === 'true' || el.value === 'false')) v = el.value === 'true';
     else {
       const raw = el.value.trim();
       if (raw === '') v = undefined;
@@ -828,18 +1241,19 @@ beautifySelect($('callsPageSize')); // 调用记录每页行数
 $('btnAdd').onclick = openAdd;
 $('btnRefresh').onclick = async () => {
   const b = $('btnRefresh');
-  b.disabled = true; b.textContent = '刷新中…';
+  b.disabled = true;
   try {
     await api('balance_all', { method: 'POST' });
     await loadOverview(true);
     toast('余额已从上游刷新', 'ok');
   } catch (e) { toast('刷新失败：' + e.message, 'err'); await loadOverview(true); }
-  finally { b.disabled = false; b.textContent = '刷新'; }
+  finally { b.disabled = false; }
   if (view === 'logs') loadLogs();
 };
 
 /* ── 轮询 ─────────────────────────────────────────────────────────── */
 function refreshVisible() {
+  if (document.hidden || $('keyVeil').classList.contains('on')) return;
   if (view === 'accounts') loadOverview(true);
   else if (view === 'logs') loadLogs();
   else if (view === 'calls') loadCalls();
@@ -850,13 +1264,7 @@ function start() {
   loadOverview(true);
   if (refTimer) clearInterval(refTimer);
   refTimer = setInterval(refreshVisible, 5000);
-  checkAuthGate();
 }
-async function checkAuthGate() {
-  try { await api('overview'); }
-  catch (e) { if (String(e.message).includes('密钥') || String(e.message).includes('api_key')) return; }
-}
-start();
 
 /* ── 积分任务 ─────────────────────────────────────────────────────── */
 let taskUID = null;
@@ -889,7 +1297,12 @@ const AUTO_TASKS = {
   'Sequential_Tasks_4': '小程序定时任务（预留，每日零点解锁一环）：accept → 定时任务创建事件 → 领奖（判据待解锁验证）',
   'Sequential_Tasks_5': '小程序使用 GLM5.2（预留）：accept → 带模型字段的 mini 对话上报 → 领奖（判据待解锁验证）',
   'Sequential_Tasks_6': '小程序十次对话（预留）：accept → mini 对话上报 ×target（自动补差额）→ 领奖',
-  'Sequential_Tasks_7': '体验灵感功能（预留，疑 PC 口径）：accept → 灵感事件组（PC+mp 双形态）→ 领奖（判据待解锁验证）'
+  'Sequential_Tasks_7': '体验灵感功能（预留，疑 PC 口径）：accept → 灵感事件组（PC+mp 双形态）→ 领奖（判据待解锁验证）',
+  'expert_use_bowangwang': '体验「直播电商教练」：指定专家召唤+真实对话+使用链（2026-11 新版活动任务）',
+  'expert_use_douyinyin': '体验「抖音策略师」：指定专家召唤+真实对话+使用链（2026-11 新版活动任务）',
+  'expert_use_maidehao': '体验「中国电商运营专家」：指定专家召唤+真实对话+使用链（2026-11 新版活动任务）',
+  'expert_use_shangjia_xuanchuan': '体验「商家宣传页与海报设计师」：指定专家召唤+真实对话+使用链（2026-11 新版活动任务）',
+  'WorkBuddy_Valorant': '体验「无畏契约拼豆专家」：指定专家召唤+真实对话+使用链（限时活动，11-13 截止）'
 };
 
 function openTasks(uid) {
@@ -2112,7 +2525,7 @@ if ($('callsPageSize')) {
 }
 
 /* ── Key 管理（托管 API 密钥）────────────────────────────────────── */
-/* 与主密钥（面板登录用，配置页维护）分工：托管密钥只用于调用 /v1/* 与 /status，
+/* 与主密钥（面板登录用，配置页维护）分工：托管密钥只用于调用 /v1/*、/mcp 与 /status，
    不能登录面板。这里只做增删改查；密钥校验发生在网关出站鉴权路径。 */
 let keysData = { keys: [] };
 const revealedKeys = new Set(); // 已展开显示的密钥 id（重绘后保持展开态）
@@ -2123,7 +2536,8 @@ function maskKey(v) {
 async function loadKeys() {
   if (!$('keysBody')) return;
   try {
-    const d = await api('keys');
+    const [d, groupsData] = await Promise.all([api('keys'), api('groups').catch(() => ({ groups: [] }))]);
+    if (overviewData) overviewData.groups = groupsData.groups || d.groups || overviewData.groups;
     keysData = d;
     renderKeys(d);
   } catch (e) { /* 概览已提示（401 等由 api() 统一处理） */ }
@@ -2144,18 +2558,38 @@ function renderKeys(d) {
     } else warn.hidden = true;
   }
   tb.innerHTML = list.length ? list.map(k => {
+    const groupLabels = (k.groups || []).map(id => {
+      const hit = ((d.groups || overviewData?.groups || [])).find(g => g.id === id);
+      return hit ? hit.name : id;
+    });
+    const policy = [
+      groupLabels.length ? '分组 ' + groupLabels.join('、') : '',
+      (k.models || []).length ? '模型 ' + k.models.join(', ') : '',
+      (k.allowed_targets || []).length ? '上游 ' + k.allowed_targets.join(', ') : '',
+      k.default_target ? '默认 ' + k.default_target : '',
+    ].filter(Boolean).join(' · ');
     const shown = revealedKeys.has(k.id);
+    const today = k.today || {};
+    const used = k.used || {};
+    const usageText = (today.requests || 0) + (k.daily_limit?.requests ? '/' + k.daily_limit.requests : '') +
+      ' 次 · ' + (today.tokens || 0) + (k.daily_limit?.tokens ? '/' + k.daily_limit.tokens : '') + ' tok' +
+      (k.total_limit?.requests ? '；累计 ' + (used.requests || 0) + '/' + k.total_limit.requests + ' 次' : '') +
+      (k.total_limit?.tokens ? ' · ' + (used.tokens || 0) + '/' + k.total_limit.tokens + ' tok' : '') +
+      (k.total_limit?.credits ? ' · 积分 ' + fmtCredits(used.credits || 0) + '/' + fmtCredits(k.total_limit.credits) : '');
+    const expiry = k.expires_at ? (k.expired ? '<span class="tag bad">已过期</span>' : ago(k.expires_at)) : '长期有效';
     return '<tr class="' + (k.enabled ? '' : 'off') + '">' +
       '<td class="mark" aria-hidden="true"><i></i></td>' +
       '<td class="who"><div class="nm">' + esc(k.name) + '</div><div class="id">' + esc(k.id) + '</div></td>' +
       '<td><span class="keyval' + (shown ? '' : ' masked') + '">' + esc(shown ? k.value : maskKey(k.value)) + '</span></td>' +
-      '<td>' + (k.enabled ? '<span class="tag ok">启用</span>' : '<span class="tag mute">已停用</span>') + '</td>' +
-      '<td style="color:var(--ink-3)">' + ago(k.created_at) + '</td>' +
-      '<td class="num" style="color:var(--ink-3)">' + ago(k.last_used) + '</td>' +
+      '<td>' + (k.enabled ? (k.expired ? '<span class="tag bad">已过期</span>' : '<span class="tag ok">启用</span>') : '<span class="tag mute">已停用</span>') +
+        '<div class="id">' + esc(policy || '无额外限制') + '</div></td>' +
+      '<td title="' + esc(usageText) + '">' + esc(usageText) + '</td>' +
+      '<td style="color:var(--ink-3)">' + esc(expiry) + '</td>' +
       '<td class="acts">' +
         '<button class="xs ghost" data-a="reveal" data-id="' + esc(k.id) + '">' + (shown ? '隐藏' : '显示') + '</button>' +
         '<button class="xs ghost" data-a="copy" data-id="' + esc(k.id) + '">复制</button>' +
-        '<button class="xs ghost" data-a="rename" data-id="' + esc(k.id) + '">改名</button>' +
+        '<button class="xs ghost" data-a="edit" data-id="' + esc(k.id) + '">策略</button>' +
+        '<button class="xs ghost" data-a="regenerate" data-id="' + esc(k.id) + '">重置</button>' +
         '<button class="xs ghost" data-a="toggle" data-id="' + esc(k.id) + '">' + (k.enabled ? '停用' : '启用') + '</button>' +
         '<button class="xs ghost danger" data-a="remove" data-id="' + esc(k.id) + '">删除</button>' +
       '</td></tr>';
@@ -2178,15 +2612,18 @@ $('keysBody').addEventListener('click', async ev => {
     catch (e) { toast('复制失败，请点「显示」后手动选择', 'err'); }
     return;
   }
-  if (a === 'rename') {
-    const name = prompt('新的备注名（留空 = 未命名）', k.name);
-    if (name === null) return; // 取消
+  if (a === 'edit') {
+    openKeyEditor(k);
+    return;
+  }
+  if (a === 'regenerate') {
+    if (!(await ask('重置后旧密钥立即失效，新的完整密钥只会在本次列表中展开。确认继续？', '重置'))) return;
     b.disabled = true;
     try {
-      await api('keys/' + encodeURIComponent(id) + '/update', {
-        method: 'POST', body: JSON.stringify({ name, enabled: k.enabled }),
-      });
-      toast('已改名', 'ok');
+      const result = await api('keys/' + encodeURIComponent(id) + '/regenerate', { method: 'POST' });
+      revealedKeys.add(id);
+      try { await copyText(result.key.value); } catch (e) { /* 列表仍可手动复制 */ }
+      toast('密钥已重置', 'ok');
     } catch (e) { toast(e.message, 'err'); }
     finally { b.disabled = false; loadKeys(); }
     return;
@@ -2255,6 +2692,78 @@ if ($('keyNewName')) $('keyNewName').addEventListener('keydown', e => {
   if (e.key === 'Enter') submitKeyNew();
   if (e.key === 'Escape') closeKeyNew();
 });
+
+/* ── API 密钥策略编辑 ─────────────────────────────────────────────── */
+function groupIDList(text) {
+  const groups = (overviewData && overviewData.groups) || [];
+  return routeNames(text).map(name =>
+    groups.find(group => group.name.toLowerCase() === name.toLowerCase() || group.id === name)?.id
+  ).filter(Boolean);
+}
+function populateGroupPicker() {
+  const select = $('keGroupsPick');
+  const groups = (overviewData && overviewData.groups) || [];
+  select.innerHTML = groups.map(group =>
+    '<option value="' + esc(group.id) + '">' + esc(group.name) + '</option>').join('');
+}
+function keyEditorInput() {
+  const number = id => Number($(id).value || 0);
+  return {
+    name: $('keName').value.trim(),
+    note: $('keNote').value.trim(),
+    enabled: $('keEnabled').checked,
+    expires_at: $('keExpires').value ? new Date($('keExpires').value).toISOString() : null,
+    daily_limit: { requests: number('keDailyReq'), tokens: number('keDailyTok'), credits: number('keDailyCred') },
+    total_limit: { requests: number('keTotalReq'), tokens: number('keTotalTok'), credits: number('keTotalCred') },
+    models: routeNames($('keModels').value),
+    groups: [...$('keGroupsPick').selectedOptions].map(o => o.value),
+    allowed_targets: routeNames($('keTargets').value),
+    default_target: $('keDefaultTarget').value,
+  };
+}
+function openKeyEditor(key) {
+  $('keID').value = key.id;
+  $('keName').value = key.name || '';
+  $('keNote').value = key.note || '';
+  $('keEnabled').checked = !!key.enabled;
+  $('keExpires').value = key.expires_at ? new Date(key.expires_at).toISOString().slice(0, 16) : '';
+  const limits = [['DailyReq', 'daily_limit', 'requests'], ['DailyTok', 'daily_limit', 'tokens'],
+    ['DailyCred', 'daily_limit', 'credits'], ['TotalReq', 'total_limit', 'requests'],
+    ['TotalTok', 'total_limit', 'tokens'], ['TotalCred', 'total_limit', 'credits']];
+  for (const [id, scope, field] of limits) $(('ke' + id)).value = (key[scope] && key[scope][field]) || '';
+  $('keModels').value = (key.models || []).join(', ');
+  $('keTargets').value = (key.allowed_targets || []).join(', ');
+  $('keDefaultTarget').value = key.default_target || '';
+  populateGroupPicker();
+  $('keGroupsPick').selectedOptions.forEach(option => option.selected = false);
+  const selected = key.groups || [];
+  [...$('keGroupsPick').options].forEach(option => option.selected = selected.includes(option.value));
+  $('keyEditErr').hidden = true;
+  $('keyEditVeil').classList.add('on');
+}
+function closeKeyEditor() { $('keyEditVeil').classList.remove('on'); }
+$('keyEditCancel').onclick = closeKeyEditor;
+$('keyEditSave').onclick = async () => {
+  const input = keyEditorInput();
+  if (!input.name) {
+    $('keyEditErr').hidden = false;
+    $('keyEditErr').textContent = '请填写密钥名称';
+    return;
+  }
+  const button = $('keyEditSave');
+  button.disabled = true;
+  try {
+    await api('keys/' + encodeURIComponent($('keID').value) + '/update', {
+      method: 'POST', body: JSON.stringify(input),
+    });
+    toast('密钥策略已保存', 'ok');
+    closeKeyEditor();
+    await loadKeys();
+  } catch (e) {
+    $('keyEditErr').hidden = false;
+    $('keyEditErr').textContent = e.message;
+  } finally { button.disabled = false; }
+};
 
 /* ── 积分构成 ─────────────────────────────────────────────────────── */
 /* 一个账号的余额是若干积分包之和。包按来源命名（「国内运营裂变包」「拉新权益包」
@@ -2608,3 +3117,12 @@ $('pkSummary').addEventListener('click', ev => {
 if ($('pkAcct')) $('pkAcct').onchange = () => { pkTableUid = $('pkAcct').value || ''; renderPkTable(); };
 
 if ($('btnPk')) $('btnPk').onclick = loadPackages;
+
+// 先注册各视图的控件，再处理直接打开的带锚点链接。
+function viewFromHash() {
+  const id = location.hash.slice(1);
+  return Object.hasOwn(TITLES, id) ? id : 'accounts';
+}
+addEventListener('hashchange', () => go(viewFromHash()));
+go(viewFromHash());
+start();

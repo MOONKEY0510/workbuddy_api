@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 290" fill="none">
+  <defs>
+    <linearGradient id="base" x2=".72" y2="1"><stop stop-color="#a1efff" stop-opacity=".75"/><stop offset=".32" stop-color="#82aaff" stop-opacity=".32"/><stop offset=".8" stop-color="#3d5ee6" stop-opacity=".52"/><stop offset="1" stop-color="#abdfff" stop-opacity=".72"/></linearGradient>
+    <linearGradient id="side"><stop stop-color="#b6faff"/><stop offset=".05" stop-color="#94cbff" stop-opacity=".78"/><stop offset=".37" stop-color="#4766ee" stop-opacity=".8"/><stop offset=".49" stop-color="#98bfff"/><stop offset=".51" stop-color="#e3faff"/><stop offset=".57" stop-color="#a9d5ff" stop-opacity=".77"/><stop offset=".92" stop-color="#7081ff" stop-opacity=".58"/><stop offset="1" stop-color="#ddeaff"/></linearGradient>
+    <linearGradient id="lid" x1=".9" y1=".2" x2=".17" y2=".83"><stop stop-color="#aaf4ff"/><stop offset=".24" stop-color="#819ffe"/><stop offset=".62" stop-color="#5574fa"/><stop offset="1" stop-color="#92c8ff"/></linearGradient>
+    <linearGradient id="edge" x1=".25" y1="1" x2=".75" y2="0"><stop stop-color="white"/><stop offset=".5" stop-color="#adf9ff"/><stop offset=".76" stop-color="#a3b6ff"/><stop offset="1" stop-color="white"/></linearGradient>
+    <linearGradient id="w" x2=".4" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#c5f6ff"/></linearGradient>
+    <radialGradient id="aura"><stop stop-color="#a6feff" stop-opacity=".8"/><stop offset="1" stop-color="#8acbff" stop-opacity="0"/></radialGradient>
+    <radialGradient id="shadow"><stop stop-color="#1820c0" stop-opacity=".85"/><stop offset="1" stop-color="#2824bf" stop-opacity="0"/></radialGradient>
+    <filter id="glow" x="-50%" y="-100%" width="200%" height="300%"><feGaussianBlur stdDeviation="4"/></filter>
+    <pattern id="grid" width="68" height="34" patternUnits="userSpaceOnUse"><path d="M0 0 68 34M68 0 0 34" stroke="#c7edff" stroke-opacity=".22" stroke-width=".7"/><circle cx="34" cy="17" r="1.1" fill="#c7edff" opacity=".52"/></pattern>
+    <linearGradient id="fade"><stop stop-color="#fff" stop-opacity="0"/><stop offset=".55" stop-color="#fff"/></linearGradient>
+    <mask id="mask"><path fill="url(#fade)" d="M0 0H420V290H0z"/></mask>
+    <path id="tile" d="M-104 3Q-115-3-103-10L-14-56Q0-63 14-56L103-10Q115-3 104 3L15 51Q0 59-15 51Z"/>
+    <g id="slab">
+      <path d="M-109-4V9Q-109 13-103 16L-15 64Q0 72 15 64L103 16Q109 13 109 9V-4Z" fill="url(#side)" stroke="#b5e9ff" stroke-width=".9"/>
+      <use href="#tile" fill="url(#base)" stroke="url(#edge)" stroke-width="1.4"/>
+      <path d="M-105 2-15 51Q0 59 15 51L104 3" stroke="white" stroke-width="1.6"/>
+      <path d="M-82 20l11 6m4 2.2 5 2.7" stroke="#f4ffff" stroke-width="2.4" stroke-linecap="round"/>
+    </g>
+    <g id="cube" stroke-linejoin="round" stroke="#e4fcff" stroke-width=".7"><path d="M0-14 15-6 0 2-15-6Z" fill="#cbf5ff"/><path d="M-15-6 0 2V19L-15 10Z" fill="url(#lid)"/><path d="M15-6 0 2V19L15 10Z" fill="url(#base)"/></g>
+    <path id="spark" d="M0-9C.7-1.5 1.5-.7 9 0 1.5.7.7 1.5 0 9-.7 1.5-1.5.7-9 0-1.5-.7-.7-1.5 0-9" fill="white"/>
+    <path id="letter" d="M-53-30h20l10 38 13-38h20L23 8l10-38h20L34 30H14L0-8-14 30h-20z"/>
+  </defs>
+  <g mask="url(#mask)">
+    <path d="M0 0H420V290H0z" fill="url(#grid)"/>
+    <ellipse cx="241" cy="222" rx="157" ry="62" fill="url(#shadow)"/>
+    <ellipse cx="236" cy="134" rx="193" ry="135" fill="url(#aura)" opacity=".6"/>
+    <g stroke="#b7eaff" stroke-width="1.1"><path opacity=".6" d="M0 45 108 99v37l65 33M362 200l58-29M63 290l111-55v-26M306 80l72-36V21L420 0"/>
+      <path d="M0 260l104-52v-19l80-40M300 193l90-45v-31l45-22M301 225l118 59" stroke-dasharray="4 5"/></g>
+    <g fill="#d0fcff"><circle cx="108" cy="99" r="2.5"/><circle cx="104" cy="208" r="2.5"/><circle cx="390" cy="148" r="3"/><circle cx="378" cy="44" r="2.7"/></g>
+    <g transform="translate(240 176)">
+      <use href="#slab" opacity=".68"/>
+      <use href="#tile" transform="translate(0 -12) scale(.91)" fill="#5364fc" stroke="#84eaff"/>
+      <use href="#tile" transform="translate(0 -10) scale(.88)" stroke="#99fcff" stroke-width="5" filter="url(#glow)"/>
+      <use href="#slab" y="-33"/>
+      <use href="#tile" transform="translate(0 -49) scale(.92)" fill="#495ef9" stroke="#84eaff"/>
+      <use href="#tile" transform="translate(0 -45) scale(.88)" stroke="#99fcff" stroke-width="6" filter="url(#glow)"/>
+      <use href="#slab" y="-69"/>
+      <use href="#tile" y="-69" fill="url(#lid)" stroke="url(#edge)" stroke-width="2"/>
+      <use href="#tile" transform="translate(0 -69) scale(.93)" stroke="white" opacity=".5"/>
+      <g transform="matrix(.99 -.51 .94 .5 1 -71)" stroke-linejoin="round">
+        <use href="#letter" x="-6" y="6" fill="#2d4ad0" opacity=".6" filter="url(#glow)"/>
+        <use href="#letter" x="-3" y="3" fill="#73b9ff" stroke="#93cbff" stroke-width="2"/>
+        <use href="#letter" fill="url(#w)" stroke="white" stroke-width="2"/>
+      </g>
+    </g>
+    <use href="#cube" transform="translate(111 157) scale(.82)"/>
+    <use href="#cube" transform="translate(358 64) scale(.67)"/>
+    <use href="#cube" transform="translate(344 220) scale(.46)"/>
+    <use href="#spark" x="135" y="75"/><use href="#spark" x="331" y="125"/><use href="#spark" x="201" y="230"/>
+    <use href="#spark" transform="translate(277 42) scale(.65)"/>
+  </g>
+</svg>

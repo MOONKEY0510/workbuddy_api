@@ -5,65 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WorkBuddy2API · 控制台</title>
 <style>
-/* ── 设计令牌：明暗两套独立色板 ─────────────────────────────────────────
-   冷石墨基调（仪表盘语言，非营销页）：底色分层 + 靛蓝→紫罗兰渐变强调（仅交互），
-   语义色只给状态。等宽数字承载所有观测值，tabular-nums 对齐。 */
-:root {
-  color-scheme: dark;
-  --bg: #0a0c12; --bg-2: #0d1017;
-  --surface: #12151f; --surface-2: #171b26; --surface-3: #1d222f; --raise: #232939;
-  --line: #262d3d; --line-soft: #1d2331;
-  --ink: #e9edf9; --ink-2: #a2acc5; --ink-3: #6c7690;
-  --accent: #6d8bff; --accent-2: #927bff; --accent-ink: #ffffff;
-  --accent-soft: rgba(109,139,255,.14); --accent-line: rgba(109,139,255,.34);
-  --ok: #34d399; --ok-soft: rgba(52,211,153,.13); --ok-line: rgba(52,211,153,.32);
-  --warn: #fbbf4c; --warn-soft: rgba(251,191,76,.13); --warn-line: rgba(251,191,76,.32);
-  --bad: #fb7185; --bad-soft: rgba(251,113,133,.13); --bad-line: rgba(251,113,133,.34);
-  --grad: linear-gradient(135deg, var(--accent), var(--accent-2));
-  --glass: rgba(11,14,20,.74);
-  --shadow-sm: 0 1px 2px rgba(0,0,0,.34);
-  --shadow: 0 1px 2px rgba(0,0,0,.3), 0 10px 28px -16px rgba(0,0,0,.62);
-  --shadow-lg: 0 24px 60px -22px rgba(0,0,0,.78);
-  --r-xs: 6px; --r-sm: 8px; --r: 12px; --r-lg: 16px;
-  /* 主内容列宽：随视口分档放宽（见下方 @media），大屏不再右侧大片留白 */
-  --content-w: 1240px;
-  --mono: ui-monospace, "Cascadia Mono", "SF Mono", Consolas, monospace;
-  --sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-}
-[data-theme="light"] {
-  color-scheme: light;
-  --bg: #f4f6fa; --bg-2: #eef1f8;
-  --surface: #ffffff; --surface-2: #f7f9fd; --surface-3: #f0f3fa; --raise: #ffffff;
-  --line: #e4e8f2; --line-soft: #edf0f7;
-  --ink: #0f1320; --ink-2: #4f5872; --ink-3: #8790a8;
-  --accent: #4260e8; --accent-2: #6d4fe0; --accent-ink: #ffffff;
-  --accent-soft: rgba(66,96,232,.09); --accent-line: rgba(66,96,232,.26);
-  --ok: #0f9d63; --ok-soft: rgba(15,157,99,.1); --ok-line: rgba(15,157,99,.26);
-  --warn: #b47611; --warn-soft: rgba(180,118,17,.11); --warn-line: rgba(180,118,17,.28);
-  --bad: #d63d46; --bad-soft: rgba(214,61,70,.09); --bad-line: rgba(214,61,70,.26);
-  --grad: linear-gradient(135deg, var(--accent), var(--accent-2));
-  --glass: rgba(255,255,255,.82);
-  --shadow-sm: 0 1px 2px rgba(16,20,32,.06);
-  --shadow: 0 1px 2px rgba(16,20,32,.05), 0 10px 26px -16px rgba(16,20,32,.18);
-  --shadow-lg: 0 24px 56px -24px rgba(16,20,32,.3);
-}
+/* 色板与响应式导航位于 ui/console.css。 */
 * { box-sizing: border-box; margin: 0; padding: 0; }
 [hidden] { display: none !important; }
 html, body { height: 100%; }
-body {
-  background: var(--bg);
-  background-image:
-    radial-gradient(1100px 620px at 10% -10%, rgba(109,139,255,.11), transparent 62%),
-    radial-gradient(900px 520px at 106% 4%, rgba(146,123,255,.09), transparent 60%);
-  background-attachment: fixed;
-  color: var(--ink); font: 14px/1.55 var(--sans);
-  -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
-}
-[data-theme="light"] body {
-  background-image:
-    radial-gradient(1100px 620px at 10% -10%, rgba(66,96,232,.08), transparent 62%),
-    radial-gradient(900px 520px at 106% 4%, rgba(109,79,224,.06), transparent 60%);
-}
+body { background: var(--bg); color: var(--ink); font: 14px/1.55 var(--sans); -webkit-font-smoothing: antialiased; }
 ::selection { background: var(--accent-soft); color: var(--ink); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-xs); }
 /* 滚动条：细轨 + 悬浮加深，与卡片圆角语言一致 */
@@ -77,42 +23,6 @@ body {
 ::-webkit-scrollbar-thumb:hover { background: var(--ink-3); background-clip: content-box; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 
-/* ── 壳层：左侧导航 + 主区 ─────────────────────────────────────────── */
-.shell { display: grid; grid-template-columns: 226px 1fr; min-height: 100vh; }
-.nav {
-  background: linear-gradient(180deg, var(--surface), var(--bg-2));
-  border-right: 1px solid var(--line);
-  display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh;
-}
-.brand { display: flex; align-items: center; gap: 11px; padding: 18px 16px 15px; border-bottom: 1px solid var(--line-soft); }
-.brand .logo {
-  width: 32px; height: 32px; border-radius: 9px; flex: none; display: grid; place-items: center;
-  background: var(--grad); color: #fff; box-shadow: 0 6px 16px -8px var(--accent-line);
-}
-.brand .logo svg { width: 18px; height: 18px; }
-.brand .name { font-weight: 650; letter-spacing: -.015em; font-size: 14.5px; line-height: 1.25; }
-.brand .sub { color: var(--ink-3); font-size: 11px; font-family: var(--mono); margin-top: 2px; }
-.nav ul { list-style: none; padding: 8px; flex: 1; }
-.nav .sep {
-  padding: 13px 12px 5px; font-size: 10.5px; font-weight: 650;
-  letter-spacing: .09em; text-transform: uppercase; color: var(--ink-3); opacity: .7;
-}
-.nav a {
-  display: flex; align-items: center; gap: 10px; padding: 8px 11px; margin-bottom: 2px;
-  color: var(--ink-2); text-decoration: none; border-radius: var(--r-sm); font-size: 13.5px;
-  position: relative; transition: background .14s, color .14s;
-}
-.nav a:hover { background: var(--surface-2); color: var(--ink); }
-.nav a:hover svg { opacity: 1; }
-.nav a.on { background: var(--accent-soft); color: var(--accent); font-weight: 550; }
-/* 选中态左侧竖条：导航项的"你在哪"指示器 */
-.nav a.on::before {
-  content: ""; position: absolute; left: -8px; top: 50%; transform: translateY(-50%);
-  width: 3px; height: 17px; border-radius: 0 3px 3px 0; background: var(--grad);
-}
-.nav a svg { width: 15px; height: 15px; flex: none; opacity: .8; transition: opacity .14s; }
-.nav .sig { padding: 11px 14px 13px; border-top: 1px solid var(--line-soft); font-size: 11.5px; color: var(--ink-3); }
-.nav .sig .row { display: flex; align-items: center; gap: 7px; }
 /* 日志频道筛选 chips */
 .chips {
   display: inline-flex; gap: 3px; align-items: center; padding: 3px;
@@ -193,32 +103,6 @@ body {
 .pulse.bad { background: var(--bad); box-shadow: 0 0 0 3px var(--bad-soft); }
 .pulse.warn { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
 
-.main { min-width: 0; display: flex; flex-direction: column; }
-.topbar {
-  padding: 13px 26px;
-  border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 20;
-  background: var(--glass); backdrop-filter: saturate(160%) blur(14px);
-  -webkit-backdrop-filter: saturate(160%) blur(14px);
-}
-/* 内容与 .view 同宽同轴：大屏下标题靠内容列左缘，按钮不飘到屏幕最右 */
-.bar-in {
-  display: flex; align-items: center; gap: 12px;
-  max-width: var(--content-w); margin-inline: auto;
-}
-.topbar h2 { font-size: 16px; font-weight: 650; letter-spacing: -.015em; }
-.topbar .sep { color: var(--ink-3); opacity: .5; }
-.topbar .meta {
-  color: var(--ink-3); font-size: 12px; font-family: var(--mono);
-  padding: 2px 9px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--line-soft);
-}
-.topbar .grow { flex: 1; }
-.view { padding: 24px 26px 64px; max-width: var(--content-w); width: 100%; margin-inline: auto; }
-.view[hidden] { display: none; }
-/* 大屏分档放宽内容列（顶栏 .bar-in 用同一变量，二者始终对齐） */
-@media (min-width: 1440px) { :root { --content-w: 1400px; } }
-@media (min-width: 1680px) { :root { --content-w: 1560px; } }
-@media (min-width: 1920px) { :root { --content-w: 1720px; } }
-@media (min-width: 2300px) { :root { --content-w: 1880px; } }
 /* 切视图淡入：go() 只是切 hidden（display none↔block），动画每次都会重放 */
 @keyframes viewIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 .view { animation: viewIn .26s cubic-bezier(.2,.7,.3,1); }
@@ -266,42 +150,6 @@ label.fld > .hint { display: block; font-size: 11.5px; color: var(--ink-3); marg
 .inline { display: flex; align-items: center; gap: 9px; }
 .inline input { flex: 1; min-width: 0; }
 
-/* ── 统计条（观测区）──────────────────────────────────────────────── */
-/* 卡片数不固定（账号池 6 张 / 用量 7 张）：auto-fit 按容器宽自动排几列，
-   窄屏自动降到 2 列，不再依赖固定断点 */
-.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 20px; }
-.stat {
-  position: relative; overflow: hidden; padding: 14px 16px 13px; min-width: 0;
-  border: 1px solid var(--line); border-radius: var(--r);
-  background: linear-gradient(180deg, var(--surface), var(--surface-2));
-  box-shadow: var(--shadow-sm);
-  transition: transform .16s, box-shadow .16s, border-color .16s;
-}
-.stat:hover { transform: translateY(-2px); box-shadow: var(--shadow); border-color: var(--accent-line); }
-/* 顶部 2px 色条：语义色即状态，中性卡用淡靛蓝 */
-.stat::before { content: ""; position: absolute; inset: 0 0 auto; height: 2px; background: var(--accent-line); opacity: .65; }
-.stat.good::before { background: var(--ok-line); opacity: 1; }
-.stat.warn::before { background: var(--warn-line); opacity: 1; }
-.stat.bad::before { background: var(--bad-line); opacity: 1; }
-.stat .v { font: 600 25px/1.15 var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -.02em; white-space: nowrap; }
-.stat .k { color: var(--ink-3); font-size: 11.5px; margin-top: 6px; }
-/* 次要数值（"/ 总额"）：小一号弱化，长数值不再把卡撑爆 */
-.stat .v .of { font-size: .6em; font-weight: 550; color: var(--ink-3); letter-spacing: 0; }
-.stat.good .v { color: var(--ok); } .stat.warn .v { color: var(--warn); } .stat.bad .v { color: var(--bad); }
-/* 卡片自适配：每张卡自身作为查询容器，数值/标签随卡片实际宽度缩放——
-   6 列在中等窗口下不再把「3470 / 4750」裁掉。cqw 不可用时回退上面的固定字号。 */
-@supports (container-type: inline-size) {
-  .stat { container-type: inline-size; }
-  .stat .v { font-size: clamp(14px, 13cqw, 25px); }
-  .stat .k { font-size: clamp(10.5px, 6.2cqw, 11.5px); letter-spacing: 0; }
-}
-/* 大屏：卡片变宽后字号上限同步放大，避免"大卡小字"的空旷感 */
-@media (min-width: 1920px) {
-  .stats { gap: 14px; }
-  .stat { padding: 17px 20px 16px; }
-  .stat .v { font-size: 28px; }
-  .stat .k { font-size: 12px; margin-top: 7px; }
-}
 
 /* ── 面板块 ───────────────────────────────────────────────────────── */
 .box {
@@ -423,29 +271,7 @@ label.fld > .hint { display: block; font-size: 11.5px; color: var(--ink-3); marg
 .realm-opt { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--ink-2); cursor: pointer; }
 .realm-opt input { accent-color: var(--accent); margin: 0; width: auto; }
 .num { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.usage-cell { min-width: 268px; }
-/* 中窄窗口：收窄用量/账号两列的保留宽度，让操作列尽量不进横向滚动 */
-@media (max-width: 1500px) { .usage-cell { min-width: 224px; } }
-@media (max-width: 1280px) { .usage-cell { min-width: 200px; } .who { max-width: 168px; } }
-.usage-line {
-  display: inline-flex; align-items: center; gap: 5px; max-width: 100%;
-  font: 600 11.5px/1.25 var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap;
-}
-.usage-item {
-  display: inline-flex; align-items: baseline; padding: 3px 7px; border: 1px solid var(--line);
-  border-radius: var(--r-xs); background: var(--surface-2);
-}
-.usage-item b { font-weight: 650; }
-.usage-item em { margin-left: 2px; font: 500 10px/1 var(--sans); font-style: normal; }
-.usage-count { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-line); }
-.usage-total {
-  color: var(--accent); background: var(--accent-soft); border-color: var(--accent-line);
-  box-shadow: inset 0 0 0 1px var(--accent-soft);
-}
-.usage-total b { font-size: 12px; letter-spacing: -.02em; }
-.usage-total em { color: var(--ink-2); }
-.usage-latency { color: var(--warn); background: var(--warn-soft); border-color: var(--warn-line); }
-.usage-rate { color: var(--ok); background: var(--ok-soft); border-color: var(--ok-line); }
+@media (max-width: 1280px) { .who { max-width: 168px; } }
 .cred { min-width: 84px; }
 .cred .n { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 13px; white-space: nowrap; }
 .cred .n .of { color: var(--ink-3); font-size: 11px; }
@@ -634,17 +460,6 @@ legend { font-size: 11.5px; letter-spacing: .05em; color: var(--ink-3); font-wei
 .tst.out { animation: tstOut .18s ease forwards; }
 .tst.ok { border-left-color: var(--ok); } .tst.err { border-left-color: var(--bad); }
 
-@media (max-width: 860px) {
-  .shell { grid-template-columns: 1fr; }
-  .nav { position: static; height: auto; flex-direction: row; align-items: center; overflow-x: auto; }
-  .nav .brand { border: none; }
-  .nav ul { display: flex; padding: 8px; align-items: center; }
-  .nav .sep { display: none; }
-  .nav a.on::before { display: none; }
-  .nav .sig { border: none; }
-  .topbar { padding: 11px 16px; }
-  .view { padding: 18px 16px 56px; }
-}
   /* ── 用量视图 ───────────────────────────────────────────────── */
   .uschart { border: 1px solid var(--line-soft); border-radius: var(--r); overflow: hidden; background: var(--surface-2); }
   .uschart-hd { display: flex; align-items: center; gap: 10px; padding: 10px 13px;
@@ -811,108 +626,172 @@ legend { font-size: 11.5px; letter-spacing: .05em; color: var(--ink-3); font-wei
 .keyval.masked { color: var(--ink-3); letter-spacing: .6px; }
 .keyval.fresh { background: var(--ok-soft); border-radius: var(--r-xs); padding: 3px 7px; }
 
+/* 模型路由 */
+.model-copy { display: block; text-align: left; max-width: 100%; background: none; font-weight: 550; border: 0; padding: 2px 0; white-space: normal; overflow-wrap: anywhere; }
+.model-copy:hover:not(:disabled) { color: var(--accent); background: none; text-decoration: underline; }
+.route-edit { border: 0; min-width: 0; }
+.route-row, .route-visibility { display: grid; gap: 12px; align-items: end; }
+.route-row { grid-template-columns: minmax(128px,1fr) minmax(180px,1.7fr) auto auto; padding: 12px 0; }
+.route-row + .route-row { border-top: 1px solid var(--line-soft); }
+.route-row label.fld, .route-visibility label.fld { margin: 0; min-width: 0; }
+.route-tools, .route-toggle { display: flex; align-items: center; min-height: 34px; gap: 6px; font-size: 12.5px; color: var(--ink-2); }
+.route-tools button { min-height: 32px; }
+.route-visibility { grid-template-columns: 1fr 1fr; border-top: 1px solid var(--line-soft); padding-top: 15px; margin-top: 6px; }
+.route-status { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 17px; }
+.route-status output, .route-empty { color: var(--ink-3); font-size: 12.5px; }
+.route-status output[data-error="true"] { color: var(--bad); }
+.route-status button { margin-left: auto; }
+.route-empty { padding: 6px 0 14px; }
+.route-row input:not([type=checkbox]), .route-visibility input { font-family: var(--mono); font-size: 12.5px; }
+@media (max-width: 1080px) {
+  .route-row { grid-template-columns: 1fr 1fr; }
+  .route-tools { justify-content: flex-end; }
+}
+@media (max-width: 640px) {
+  .route-row, .route-visibility { grid-template-columns: minmax(0,1fr); gap: 8px; }
+  .route-tools { justify-content: start; }
+  .route-status button { width: 100%; }
+}
 </style>
+<link rel="stylesheet" href="/panel/ui/console.css">
+<link rel="icon" href="/panel/ui/mark.svg" type="image/svg+xml">
 </head>
 <body>
-<div class="shell">
-  <nav class="nav">
-    <div class="brand">
-      <div class="logo" aria-hidden="true">
-        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M3 6.2 10 2.6l7 3.6v7.2L10 17.4 3 13.4z"/>
-          <path d="M3 6.2l7 3.7 7-3.7M10 9.9v7.5"/>
-        </svg>
-      </div>
-      <div>
-        <div class="name">WorkBuddy2API</div>
-        <div class="sub" id="navSub">控制台</div>
-      </div>
-    </div>
+<svg class="icons" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
+  <symbol id="i-accounts" viewBox="0 0 24 24"><path d="M3 20v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1M17 4a4 4 0 0 1 0 7m2 4a5 5 0 0 1 3 4.6"/><circle cx="10" cy="7" r="4"/></symbol>
+  <symbol id="i-usage" viewBox="0 0 24 24"><path d="M4 3v17h17M9 15v-4m5 4V5m5 10V8"/></symbol>
+  <symbol id="i-calls" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6M8 12h4m-4 4h8"/></symbol>
+  <symbol id="i-packages" viewBox="0 0 24 24"><ellipse cx="10" cy="6" rx="7.5" ry="3"/><path d="M2.5 6v5c0 1.7 3.4 3 7.5 3M17.5 6v3M2.5 11v5c0 1.6 3 3 7.5 3"/><circle cx="17" cy="16" r="5"/></symbol>
+  <symbol id="i-taskscenter" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="16" rx="2"/><rect x="8" y="3" width="8" height="4" rx="1.5" fill="var(--nav-fill)"/><path d="m8.5 13.5 2.5 2.6 5-5.1"/></symbol>
+  <symbol id="i-models" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5"/></symbol>
+  <symbol id="i-keys" viewBox="0 0 24 24"><path d="M9.2 12.5a5.5 5.5 0 1 0 2.4 2.4L21 5.5V3h-3l-2 2v2h-2v2h-1.5Z"/><circle cx="6.5" cy="17.5" r=".85"/></symbol>
+  <symbol id="i-config" viewBox="0 0 24 24"><path d="M9.3 4 10 2h4l.7 2 2 1.2 2.2-.4 2 3.5-1.6 1.7v3.7l1.6 1.9-2 3.5-2.4-.4-1.8 1.1L14 22h-4l-.8-2.2-1.9-1.1-2.3.4-2-3.5 1.6-1.9v-3.6L3 8.3l2-3.5 2.3.4z"/><circle cx="12" cy="12" r="3.2"/></symbol>
+  <symbol id="i-logs" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="2.5"/><path d="m7 9 3 3-3 3m6 0h4"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><rect x="2.8" y="4" width="18.4" height="16" rx="2.5"/><path d="M9 4v16"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 10a8.2 8.2 0 0 0-14-4L3 9m0-5v5h5M4 14a8.2 8.2 0 0 0 14 4l3-3m0 5v-5h-5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-sticky" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="3"/><path d="M9 21h6m-3-4v4M8 10.5h8"/></symbol>
+  <symbol id="i-flight" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.25"/><path d="M16 16l5 5"/></symbol>
+  <symbol id="i-checkin" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18m-12 5 2.2 2.2L15 13"/></symbol>
+  <symbol id="i-travel" viewBox="0 0 24 24"><path d="M3 10 21 3l-7 18-3.3-8.2zM11 13 21 3"/></symbol>
+  <symbol id="i-keep" viewBox="0 0 24 24"><path d="M12 3 4 6v5c0 5 3 8 8 10 5-2 8-5 8-10V6zM8.5 12l2.5 2.5 4.5-5"/></symbol>
+  <symbol id="i-store" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14a8 3 0 0 0 16 0V5M4 12a8 3 0 0 0 16 0"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4.5" y="10" width="15" height="11" rx="2.5"/><path d="M7.5 10V7a4.5 4.5 0 0 1 9 0v3M12 14v3"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></symbol>
+</defs></svg>
+<div class="shell" id="shell">
+  <button id="navShade" aria-label="收起侧栏" tabindex="-1"></button>
+  <nav class="nav" id="sideNav" aria-label="主导航">
+    <div class="brand"><img width="37" height="34" src="/panel/ui/mark.svg" alt=""><span>WorkBuddy<span class="brand-suffix">2API</span></span><button id="navClose" aria-label="关闭导航"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-close"/></svg></button></div>
     <ul>
-      <li class="sep">概览</li>
-      <li><a href="#accounts" data-view="accounts" class="on">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="5.5" r="2.6"/><path d="M2.8 13.5c.6-2.6 2.7-4 5.2-4s4.6 1.4 5.2 4"/></svg>
-        账号池</a></li>
-      <li><a href="#usage" data-view="usage">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 13.5h12"/><path d="M4.5 13.5V8.2M8 13.5V3.5M11.5 13.5v-3"/></svg>
-        用量</a></li>
-      <li><a href="#calls" data-view="calls">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.5 3.5h11"/><path d="M2.5 7.5h11"/><path d="M2.5 11.5h6"/><circle cx="12.6" cy="11.5" r="1.5"/></svg>
-        调用记录</a></li>
-      <li><a href="#packages" data-view="packages">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.2 5.4 8 2.5l5.8 2.9v5.2L8 13.5l-5.8-2.9z"/><path d="M2.2 5.4 8 8.3l5.8-2.9M8 8.3v5.2"/></svg>
-        积分构成</a></li>
-      <li class="sep">运营</li>
-      <li><a href="#taskscenter" data-view="taskscenter">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 2.5h10v9H8l-3 3v-3H3z"/><path d="M6 6.5h4M6 9h2.5"/></svg>
-        任务中心</a></li>
-      <li><a href="#models" data-view="models">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 1.8 14 5v6L8 14.2 2 11V5z"/><path d="M2 5l6 3.2L14 5M8 8.2v6"/></svg>
-        模型与档位</a></li>
-      <li class="sep">系统</li>
-      <li><a href="#keys" data-view="keys">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="5.4" cy="8" r="2.4"/><path d="M7.8 8H14M11.7 8v2.3M9.5 8v1.6"/></svg>
-        Key 管理</a></li>
-      <li><a href="#config" data-view="config">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.6v1.9M8 12.5v1.9M1.6 8h1.9M12.5 8h1.9M3.5 3.5l1.3 1.3M11.2 11.2l1.3 1.3M12.5 3.5l-1.3 1.3M4.8 11.2l-1.3 1.3"/></svg>
-        配置</a></li>
-      <li><a href="#logs" data-view="logs">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.5 3.5h11M2.5 8h11M2.5 12.5h7"/></svg>
-        运行日志</a></li>
+      <li class="sep">工作台</li>
+      <li><a href="#accounts" data-view="accounts" title="账号池"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-accounts"/></svg><span>账号池</span></a></li>
+      <li><a href="#usage" data-view="usage" title="用量分析"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-usage"/></svg><span>用量分析</span></a></li>
+      <li><a href="#calls" data-view="calls" title="调用记录"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-calls"/></svg><span>调用记录</span></a></li>
+      <li><a href="#packages" data-view="packages" title="积分构成"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-packages"/></svg><span>积分构成</span></a></li>
+      <li class="sep">运营管理</li>
+      <li><a href="#taskscenter" data-view="taskscenter" title="任务中心"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-taskscenter"/></svg><span>任务中心</span></a></li>
+      <li><a href="#models" data-view="models" title="模型与档位"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-models"/></svg><span>模型与档位</span></a></li>
+      <li class="sep">系统管理</li>
+      <li><a href="#keys" data-view="keys" title="密钥管理"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-keys"/></svg><span>密钥管理</span></a></li>
+      <li><a href="#config" data-view="config" title="系统配置"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-config"/></svg><span>系统配置</span></a></li>
+      <li><a href="#logs" data-view="logs" title="运行日志"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-logs"/></svg><span>运行日志</span></a></li>
     </ul>
     <div class="sig">
-      <div class="row"><span class="pulse" id="navPulse"></span><span id="navState">连接中</span></div>
-      <div class="row" style="margin-top:5px"><span id="navVer">v-</span> · <span id="navRedis">-</span></div>
+      <div class="row"><span class="pulse" id="navPulse"></span><span id="navState" role="status">连接中</span></div>
+      <div class="row"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-store"/></svg><span id="navRedis">-</span></div>
+      <span id="navVer">WorkBuddy2API</span>
     </div>
   </nav>
 
-  <div class="main">
+  <main class="main" id="main">
     <div class="topbar">
       <div class="bar-in">
-        <h2 id="ttl">账号池</h2>
-        <span class="sep">/</span>
-        <span class="meta" id="subMeta">-</span>
-        <div class="grow"></div>
-        <button class="icon ghost" id="btnTheme" title="切换明暗（跟随系统 → 浅色 → 深色）" aria-label="切换主题">
-          <svg id="icoTheme" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M13.2 9.6A5.6 5.6 0 0 1 6.4 2.8a5.6 5.6 0 1 0 6.8 6.8z"/></svg>
-        </button>
-        <button id="btnRefresh">刷新</button>
-        <button class="primary" id="btnAdd">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 3.4v9.2M3.4 8h9.2"/></svg>
-          添加账号</button>
+        <button class="icon" id="navToggle" aria-controls="sideNav" aria-label="切换导航" title="切换导航"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-menu"/></svg></button>
+        <span class="bar-sep"></span><h1 id="ttl">账号池</h1>
+        <span class="grow"></span>
+        <span class="meta"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-clock"/></svg><span id="subMeta">-</span></span>
+        <button class="icon" id="btnRefresh" title="刷新全部账号余额" aria-label="刷新全部账号余额"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-refresh"/></svg></button>
+        <button class="icon" id="btnTheme" title="切换明暗" aria-label="切换主题"><svg id="icoTheme" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35"></svg></button>
+        <span class="bar-sep actions-sep"></span>
+        <button class="primary" id="btnAdd"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-plus"/></svg>添加账号</button>
       </div>
     </div>
 
     <!-- 账号池 -->
     <section class="view" id="view-accounts">
-      <div class="stats">
-        <div class="stat"><div class="v" id="sTotal">-</div><div class="k">账号总数</div></div>
-        <div class="stat good"><div class="v" id="sHealthy">-</div><div class="k">可用</div></div>
-        <div class="stat warn"><div class="v" id="sCooling">-</div><div class="k">冷却中</div></div>
-        <div class="stat bad"><div class="v" id="sDisabled">-</div><div class="k">已禁用</div></div>
-        <div class="stat"><div class="v" id="sCredits">-</div><div class="k">积分剩余 / 总额</div></div>
-        <div class="stat"><div class="v" id="sSticky">-</div><div class="k">粘性会话</div></div>
+      <div class="summary">
+        <section class="balance" aria-label="积分与连接">
+          <div class="balance-top">
+            <div class="balance-title"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-packages"/></svg>剩余积分</div>
+            <a href="#packages" data-view="packages">积分明细 <svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-arrow"/></svg></a>
+          </div>
+          <div id="sCredits" title="仅统计未禁用账号"><span id="creditRemaining">—</span><span id="creditTotal" class="of" hidden></span></div>
+          <div class="balance-stats">
+            <div><span><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-sticky"/></svg>粘性会话</span><b id="sSticky">—</b></div>
+            <div><span><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-flight"/></svg>在途请求</span><b id="sFlight">—</b></div>
+          </div>
+        </section>
+        <section class="distribution" aria-label="账号状态分布">
+          <div class="dist-header"><h2>账号状态</h2><span id="accPercent">可用率 —</span></div>
+          <div class="dist-body">
+            <div class="donut" id="donut"><div><b id="sTotal">—</b><span>账号总数</span></div></div>
+            <div class="dist-legend">
+              <button class="good" data-state="good" aria-label="筛选可用账号"><i></i>可用<b id="sHealthy">—</b><span id="pctHealthy">—</span></button>
+              <button class="warn" data-state="warn" aria-label="筛选冷却中账号"><i></i>冷却中<b id="sCooling">—</b><span id="pctCooling">—</span></button>
+              <button class="bad" data-state="bad" aria-label="筛选已禁用账号"><i></i>已禁用<b id="sDisabled">—</b><span id="pctDisabled">—</span></button>
+            </div>
+          </div>
+        </section>
       </div>
-
-      <div class="box">
+      <div class="box pool-box">
         <header>
-          <h3>账号池</h3>
-          <span class="grow"></span>
-          <span class="note" id="accNote"></span>
-          <button class="xs" id="btnCheckinAll">全部签到</button>
-          <button class="xs" id="btnTravelAll">旅行巡检</button>
-          <button class="xs" id="btnActivityAll">活跃上报</button>
-          <button class="xs" id="btnKeepaliveAll">全部保活</button>
+          <h3>账号列表 <span id="accCount">—</span></h3>
+          <span class="note" id="accNote"></span><span class="grow"></span>
+          <div class="batch" role="group" aria-label="全部账号操作">
+            <button class="xs" id="btnCheckinAll"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-checkin"/></svg>全部签到</button>
+            <button class="xs" id="btnTravelAll"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-travel"/></svg>旅行巡检</button>
+            <button class="xs" id="btnActivityAll"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-flight"/></svg>活跃上报</button>
+            <button class="xs" id="btnKeepaliveAll"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-keep"/></svg>全部保活</button>
+          </div>
         </header>
+        <div class="pool-tools">
+          <div class="account-filters" role="group" aria-label="筛选账号状态">
+            <button data-state="all" aria-pressed="true">全部</button>
+            <button data-state="good" aria-pressed="false">可用</button>
+            <button data-state="warn" aria-pressed="false">冷却中</button>
+            <button data-state="bad" aria-pressed="false">已禁用</button>
+          </div>
+          <label class="search-field"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-search"/></svg><input type="search" id="accountSearch" placeholder="搜索昵称或 UID" aria-label="搜索账号昵称或 UID" autocomplete="off"></label>
+        </div>
+        <div class="manage-bar">
+          <span class="note" id="accSelected">已选 0 个账号</span>
+          <label class="sel-note">分组
+            <select id="accGroupFilter"><option value="">全部分组</option></select>
+          </label>
+          <span class="grow"></span>
+          <button class="xs" id="btnBulkClear" disabled>清除选择</button>
+          <button class="xs primary" id="btnBulkOpen" disabled>批量设置</button>
+        </div>
         <div class="tbl-wrap">
-        <table class="acc">
-          <thead><tr>
-            <th class="mark" aria-hidden="true"></th>
-            <th>账号</th><th>状态</th><th>积分</th>
-            <th>成功 / 失败</th><th>在途</th><th>用量</th><th>最近成功</th><th class="c-acts"></th>
-          </tr></thead>
-          <tbody id="accBody"></tbody>
-        </table>
+          <table class="acc pool-table">
+            <thead><tr>
+              <th class="mark"><input type="checkbox" id="accSelectAll" aria-label="全选当前账号"></th>
+              <th>账号</th><th>状态</th><th>积分</th><th>成功 / 失败</th><th>在途</th><th>用量</th><th>最近成功</th><th class="c-acts">操作</th>
+            </tr></thead>
+            <tbody id="accBody"></tbody>
+          </table>
+        </div>
+        <div id="poolEmpty" hidden>
+          <img src="/panel/ui/empty.svg" alt="" width="142" height="90">
+          <h3 id="emptyTitle">还没有账号</h3>
+          <p id="emptyHint">登录 WorkBuddy 或导入本地文件，添加第一个账号。</p>
+          <button id="emptyAdd" class="primary"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-plus"/></svg>添加账号</button>
+          <button id="clearFilter" hidden>清除筛选</button>
         </div>
       </div>
     </section>
@@ -951,12 +830,41 @@ legend { font-size: 11.5px; letter-spacing: .05em; color: var(--ink-3); font-wei
     <section class="view" id="view-models" hidden>
       <div class="box">
         <header>
+          <h3>模型路由</h3>
+          <span class="grow"></span>
+          <button id="routeRefresh" class="xs">重新加载</button>
+          <button id="routeAdd" class="xs" disabled>＋ 添加规则</button>
+        </header>
+        <div class="note-bar">按顺序匹配第一条规则，多个目标用逗号分隔。未勾选「覆盖目录」时，目录里已有的模型保持原样，只改写别名或新模型名；勾选后，已有模型也会按规则转发。</div>
+        <div class="pad">
+          <fieldset class="route-edit" id="routeFields" disabled>
+            <div id="routeRows"></div>
+            <div class="route-empty" id="routeEmpty">暂无规则，客户端使用原模型名调用。</div>
+            <datalist id="routeOptions"></datalist>
+            <div class="route-visibility">
+              <label class="fld"><span class="lb">隐藏模型</span>
+                <input id="hiddenModels" placeholder="glm-5.2, global:example" autocomplete="off">
+                <span class="hint">精确匹配。裸名同时隐藏本地国内版和国际版。</span>
+              </label>
+              <label class="fld"><span class="lb">按渠道禁用</span>
+                <input id="blockedModels" placeholder="global:preview-*, global:beta-*" autocomplete="off">
+                <span class="hint">支持 cn:、global: 前缀和 * 通配符。</span>
+              </label>
+            </div>
+          </fieldset>
+          <div class="route-status"><output id="routeResult" aria-live="polite">正在读取路由…</output>
+            <button id="routeSave" class="primary" disabled>保存并生效</button>
+          </div>
+        </div>
+      </div>
+      <div class="box">
+        <header>
           <h3>模型能力</h3>
           <span class="grow"></span>
           <span class="note" id="mdNote">实时查询上游</span>
           <button class="xs" id="btnModels">重新获取</button>
         </header>
-        <div class="note-bar">max_tokens 透传已修复；上游声称的最大输出仅为参考值，实测列才是可信上限。</div>
+        <div class="note-bar">点击模型名称可复制调用 ID。此处保留隐藏的模型供管理，客户端列表仅显示允许调用的模型和别名。</div>
         <div class="tbl-wrap">
         <table class="acc md">
           <thead><tr><th class="mark" aria-hidden="true"></th><th>模型</th><th>积分倍率</th><th>默认档</th><th>支持的思考档位</th><th>上下文长度</th><th>最大输出</th></tr></thead>
@@ -1168,6 +1076,16 @@ legend { font-size: 11.5px; letter-spacing: .05em; color: var(--ink-3); font-wei
     <section class="view" id="view-keys" hidden>
       <div class="box">
         <header>
+          <h3>账号分组</h3>
+          <span class="grow"></span>
+          <span class="note" id="groupsNote">—</span>
+          <button class="xs primary" id="btnGroupCreate">新建分组</button>
+        </header>
+        <div class="note-bar">分组用于客户端密钥的账号范围隔离。分组还可以统一屏蔽模型，命中后该组账号不会接收对应模型。</div>
+        <div class="pad"><div class="groups-grid" id="groupsGrid"></div></div>
+      </div>
+      <div class="box">
+        <header>
           <h3>API 密钥</h3>
           <span class="grow"></span>
           <span class="note" id="keysNote">—</span>
@@ -1175,7 +1093,7 @@ legend { font-size: 11.5px; letter-spacing: .05em; color: var(--ink-3); font-wei
           <button class="xs" id="btnKeysReload">刷新</button>
         </header>
         <div class="note-bar" id="keysWarn" hidden></div>
-        <div class="note-bar">面板登录用<strong>主密钥</strong>（config.json → <code>api_key</code>，在「配置」页维护）；此处创建的<strong>托管密钥</strong>只用于调用 <code>/v1/*</code> 与 <code>/status</code>，<strong>不能</strong>登录面板——发给客户端 / 同事的凭证与管理面解耦，单枚泄露时停用或删除它即可，主密钥与其他客户端不受影响。</div>
+          <div class="note-bar">面板登录用<strong>主密钥</strong>（config.json → <code>api_key</code>，在「配置」页维护）；此处创建的<strong>托管密钥</strong>只用于调用 <code>/v1/*</code>、<code>/mcp</code> 与 <code>/status</code>，<strong>不能</strong>登录面板。密钥可设置到期、每日/总量请求、Token、积分上限、模型白名单、上游范围和账号分组；单枚泄露时停用、重置或删除即可。</div>
       </div>
       <div class="box">
         <header>
@@ -1190,9 +1108,10 @@ legend { font-size: 11.5px; letter-spacing: .05em; color: var(--ink-3); font-wei
               <th>名称</th>
               <th>密钥</th>
               <th>状态</th>
-              <th>创建时间</th>
-              <th class="num">最近使用</th>
-              <th></th>
+              <th>权限</th>
+              <th>今日 / 累计用量</th>
+              <th>到期时间</th>
+              <th class="c-acts">操作</th>
             </tr></thead>
             <tbody id="keysBody"></tbody>
           </table>
@@ -1340,8 +1259,23 @@ legend { font-size: 11.5px; letter-spacing: .05em; color: var(--ink-3); font-wei
             <div class="hr"></div>
             <div class="grid2">
               <label class="fld"><span class="lb">出站 User-Agent</span>
-                <input name="user_agent" placeholder="留空 = CLI/2.63.2 CodeBuddy/2.63.2">
+                <input name="user_agent" placeholder="留空 = 官方桌面端默认 UA（CN 5.13.1 / Global 5.12.4）">
                 <span class="hint">影响官网积分记录「使用端」显示；需重启</span></label>
+            </div>
+            <div class="grid3" style="margin-top:12px">
+              <label class="fld"><span class="lb">缓存保留档位</span>
+                <select name="cache_retention">
+                  <option value="long">long — 官方默认</option>
+                  <option value="short">short</option>
+                  <option value="off">off — 不自动补字段</option>
+                </select>
+                <span class="hint">客户端显式值始终优先</span></label>
+              <label class="fld"><span class="lb">TLS 指纹</span>
+                <select name="tls_fingerprint">
+                  <option value="true">开启 — Electron / Node WorkBuddy ClientHello</option>
+                  <option value="false">关闭 — 标准 Go TLS</option>
+                </select>
+                <span class="hint">保存后热生效</span></label>
             </div>
             <div class="hr"></div>
             <div class="grid2">
@@ -1392,7 +1326,7 @@ legend { font-size: 11.5px; letter-spacing: .05em; color: var(--ink-3); font-wei
         <pre id="logBox"></pre>
       </div>
     </section>
-  </div>
+  </main>
 </div>
 
 <!-- 积分任务 -->
@@ -1516,21 +1450,112 @@ legend { font-size: 11.5px; letter-spacing: .05em; color: var(--ink-3); font-wei
   </div>
 </div>
 
-<!-- 密钥 -->
-<div class="veil" id="keyVeil" data-lock="1">
-  <div class="dlg" style="width:420px">
+<!-- 账号设置 / 批量设置 -->
+<div class="veil" id="accountSettingsVeil">
+  <div class="dlg" style="width:680px;max-width:96vw">
     <header>
-      <h3>需要访问密钥</h3>
-      <div class="hint">该网关已启用 api_key 鉴权，请输入 config.json 中的密钥。</div>
+      <h3 class="dlg-tt"><span class="dlg-ico" aria-hidden="true">⚙</span><span id="asTitle">账号设置</span></h3>
+      <div class="hint" id="asHint">调整暂停、优先级、分组和此账号不接收的模型。保存后立即参与调度。</div>
     </header>
     <div class="body">
-      <input type="password" id="keyInput" placeholder="api_key" autocomplete="current-password">
-      <div class="state err" id="keyErr" hidden style="margin-top:10px">密钥不正确，请重试。</div>
+      <input type="hidden" id="asUID">
+      <div id="asBulk" hidden>
+        <div class="grid2">
+          <div class="switch"><span class="lb">批量暂停选号</span><input type="checkbox" id="asBulkPause"></div>
+          <label class="fld"><span class="lb">优先级</span><input id="asBulkPriority" type="number" min="0" max="99" placeholder="0-99"></label>
+          <label class="fld"><span class="lb">加入分组</span><select id="asBulkGroup"></select></label>
+        </div>
+        <div class="hr"></div>
+      </div>
+      <div class="grid2">
+        <div class="switch"><span class="lb">暂停选号</span><input type="checkbox" id="asPaused"></div>
+        <label class="fld"><span class="lb">优先级</span><input id="asPriority" type="number" min="0" max="99" placeholder="0-99"></label>
+        <label class="fld"><span class="lb">所属分组（可多选）</span><select id="asGroup" multiple></select></label>
+        <label class="fld"><span class="lb">不接的模型</span><input id="asBlocked" placeholder="model-a, model-b*"></label>
+      </div>
     </div>
-    <footer>
-      <span class="grow"></span>
-      <button class="primary" id="btnKey">进入</button>
-    </footer>
+    <footer><span class="grow"></span><button id="asCancel">取消</button><button id="asSave" class="primary">保存设置</button></footer>
+  </div>
+</div>
+
+<!-- 新建 / 编辑账号分组 -->
+<div class="veil" id="groupVeil">
+  <div class="dlg" style="width:560px;max-width:96vw">
+    <header>
+      <h3 class="dlg-tt"><span class="dlg-ico" aria-hidden="true">#</span><span id="groupTitle">新建分组</span></h3>
+      <div class="hint">分组可用于客户端密钥的范围限制；分组屏蔽的模型不会派给组内账号。</div>
+    </header>
+    <div class="body">
+      <input type="hidden" id="groupEditID">
+      <label class="fld"><span class="lb">分组名称</span><input id="groupName" maxlength="40" placeholder="例如：主力账号"></label>
+      <label class="fld"><span class="lb">备注</span><input id="groupNote" maxlength="200" placeholder="可选"></label>
+      <label class="fld"><span class="lb">分组内不接的模型</span><input id="groupBlocked" placeholder="model-a, model-b*"></label>
+      <div id="groupErr" class="state err" hidden></div>
+    </div>
+    <footer><span class="grow"></span><button id="groupCancel">取消</button><button id="groupSave" class="primary">保存</button></footer>
+  </div>
+</div>
+
+<!-- 编辑 API 密钥策略 -->
+<div class="veil" id="keyEditVeil">
+  <div class="dlg" style="width:760px;max-width:96vw">
+    <header>
+      <h3 class="dlg-tt"><span class="dlg-ico" aria-hidden="true">✎</span><span>编辑密钥策略</span></h3>
+      <div class="hint">配额按客户端请求计数，0 表示不限；模型、账号分组和上游范围限制会在请求发出前校验。</div>
+    </header>
+    <div class="body">
+      <input type="hidden" id="keID">
+      <div class="grid2">
+        <label class="fld"><span class="lb">名称</span><input id="keName" maxlength="64" placeholder="客户端名称"></label>
+        <label class="fld"><span class="lb">备注</span><input id="keNote" maxlength="300" placeholder="可选"></label>
+        <label class="fld"><span class="lb">到期时间</span><input id="keExpires" type="datetime-local"></label>
+        <div class="switch"><span class="lb">启用密钥</span><input type="checkbox" id="keEnabled"></div>
+      </div>
+      <div class="hr"></div>
+      <div class="section-title">每日上限</div>
+      <div class="grid3">
+        <label class="fld"><span class="lb">请求数</span><input id="keDailyReq" type="number" min="0" placeholder="不限"></label>
+        <label class="fld"><span class="lb">Token</span><input id="keDailyTok" type="number" min="0" placeholder="不限"></label>
+        <label class="fld"><span class="lb">积分</span><input id="keDailyCred" type="number" min="0" step="0.000001" placeholder="不限"></label>
+      </div>
+      <div class="section-title">总量上限</div>
+      <div class="grid3">
+        <label class="fld"><span class="lb">请求数</span><input id="keTotalReq" type="number" min="0" placeholder="不限"></label>
+        <label class="fld"><span class="lb">Token</span><input id="keTotalTok" type="number" min="0" placeholder="不限"></label>
+        <label class="fld"><span class="lb">积分</span><input id="keTotalCred" type="number" min="0" step="0.000001" placeholder="不限"></label>
+      </div>
+      <div class="hr"></div>
+      <div class="grid2">
+        <label class="fld"><span class="lb">允许的模型</span><input id="keModels" placeholder="claude-*, glm-*（留空不限）"></label>
+        <label class="fld"><span class="lb">允许的上游</span><input id="keTargets" placeholder="workbuddy:cn, workbuddy:global"></label>
+        <label class="fld"><span class="lb">默认上游</span><select id="keDefaultTarget"><option value="">不指定</option><option value="workbuddy:cn">国内版</option><option value="workbuddy:global">国际版</option></select></label>
+        <label class="fld"><span class="lb">限定账号分组</span><input id="keGroups" placeholder="分组名称，留空不限"></label>
+      </div>
+        <label class="fld"><span class="lb">分组快捷选择（可多选，Ctrl/⌘）</span><select id="keGroupsPick" multiple></select></label>
+      <div id="keyEditErr" class="state err" hidden></div>
+    </div>
+    <footer><span class="grow"></span><button id="keyEditCancel">取消</button><button id="keyEditSave" class="primary">保存策略</button></footer>
+  </div>
+</div>
+
+<!-- 密钥 -->
+<div class="veil" id="keyVeil" data-lock="1" role="dialog" aria-modal="true" aria-labelledby="signTitle">
+  <div class="sign-card">
+    <div class="sign-art">
+      <div class="brand"><img width="37" height="34" src="/panel/ui/mark.svg" alt=""><span>WorkBuddy<span class="brand-suffix">2API</span></span></div>
+      <img class="sign-stack" src="/panel/ui/gateway.svg" alt="">
+    </div>
+    <div class="sign-body">
+      <h2 id="signTitle">登录控制台</h2>
+      <p>请输入配置文件 <code>config.json</code> 中的主密钥。</p>
+      <label for="keyInput">访问密钥</label>
+      <div class="sign-field"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-lock"/></svg>
+        <input type="password" id="keyInput" placeholder="输入 API Key" autocomplete="current-password" aria-describedby="keyErr">
+        <button id="toggleKey" type="button" aria-label="显示密钥" aria-pressed="false"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-eye"/></svg></button>
+      </div>
+      <div id="keyErr" role="alert" hidden>密钥不正确，请重试。</div>
+      <button class="primary" id="btnKey">进入控制台 <svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-arrow"/></svg></button>
+    </div>
   </div>
 </div>
 

@@ -3,14 +3,16 @@
 // 资源经 go:embed 打进二进制（随服务部署，无外部构建步骤）：
 //   - index.html  页面骨架
 //   - app.js      全部前端逻辑（独立文件而非内联，为了启用无需 unsafe-inline 的严格 CSP）
+//   - ui/         控制台样式、图标与插图
 //
 // 安全头对"面板页面与全部 /panel/api/* 响应"统一生效：CSP 限制脚本只能来自本服务，
 // 禁止被 iframe 嵌套（防点击劫持），禁 MIME 嗅探，并声明不泄露 Referer 出去。
 package panel
 
 import (
-	_ "embed"
+	"embed"
 	"net/http"
+	"strings"
 )
 
 //go:embed index.html
@@ -18,6 +20,27 @@ var indexHTML []byte
 
 //go:embed app.js
 var appJS []byte
+
+//go:embed ui/*.css ui/*.svg
+var panelUI embed.FS
+
+// uiAsset serves embedded artwork and styles without a CDN or a separate build step.
+func (p *Panel) uiAsset(w http.ResponseWriter, r *http.Request) {
+	setSecurityHeaders(w)
+	setNoStore(w)
+	name := r.PathValue("asset")
+	data, err := panelUI.ReadFile("ui/" + name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if strings.HasSuffix(name, ".css") {
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	} else {
+		w.Header().Set("Content-Type", "image/svg+xml")
+	}
+	_, _ = w.Write(data)
+}
 
 // csp 内容安全策略（严格版，无需 unsafe-inline）：
 //   - default-src 'none'        默认全禁，逐个开口
