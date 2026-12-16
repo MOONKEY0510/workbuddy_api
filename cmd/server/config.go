@@ -101,10 +101,15 @@ type Config struct {
 		// 默认值已对齐官方 WorkBuddy 桌面形态（三段式），用户仍可配完全自定义值改写。
 		UserAgent string `json:"user_agent"`
 		// ClientVersion WorkBuddy 客户端版本段（出站 UA 的 `WorkBuddy/<ver>` 与归属头
-		// X-IDE-Version）。空 = 内置默认（对齐官方 5.5.4 分发包）。
+		// X-IDE-Version）。空 = 内置默认（CN 5.13.1 / Global 5.12.4）。
 		ClientVersion string `json:"client_version"`
-		// CliVersion 出站 UA 中 `CLI/<ver>` 段的版本。空 = 内置默认（官方内置 CLI 2.137.1）。
+		// CliVersion 出站 UA 中 `CLI/<ver>` 段的版本。空 = 内置默认（CN 2.185.0 / Global 2.181.0）。
 		CliVersion string `json:"cli_version"`
+		// CacheRetention fills cache_retention only when the caller omitted it.
+		// Values: long (default), short, or off.
+		CacheRetention string `json:"cache_retention"`
+		// TLSFingerprint enables the Electron/Node WorkBuddy ClientHello. Default true.
+		TLSFingerprint *bool `json:"tls_fingerprint,omitempty"`
 		// ClientName 用量归属头取值（X-Product / X-IDE-Name / X-IDE-Type / X-IDE-Version）。
 		// 空 = 旧行为 X-Product="SaaS" 不设 X-IDE-*；配 "WorkBuddy" 则四头跟随。
 		ClientName string `json:"client_name"`
@@ -222,6 +227,9 @@ func Default() *Config {
 	// HeaderTimeoutSeconds/IdleTimeoutSeconds 默认 0（未设置态），回落见 normalize()。
 	c.Upstream.HeaderTimeoutSeconds = 0
 	c.Upstream.IdleTimeoutSeconds = 0
+	c.Upstream.CacheRetention = "long"
+	tlsDefault := true
+	c.Upstream.TLSFingerprint = &tlsDefault
 	// Global.Enabled 缺省 true（纯 CN 行为不变：CN 账号恒判 cn，global base 不被使用）；
 	// ChatBase/BillingBase 缺省空（回落内置默认）。
 	c.Global.Enabled = true
@@ -373,6 +381,14 @@ func applyEnv(c *Config) {
 	if v := os.Getenv("WB2A_CLI_VERSION"); v != "" {
 		c.Upstream.CliVersion = v
 	}
+	if v := os.Getenv("WB2A_CACHE_RETENTION"); v != "" {
+		c.Upstream.CacheRetention = v
+	}
+	if v := os.Getenv("WB2A_TLS_FINGERPRINT"); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			c.Upstream.TLSFingerprint = &b
+		}
+	}
 	if v := os.Getenv("WB2A_CLIENT_NAME"); v != "" {
 		c.Upstream.ClientName = v
 	}
@@ -495,6 +511,14 @@ func (c *Config) normalize() error {
 	}
 	if c.Upstream.IdleTimeoutSeconds <= 0 {
 		c.Upstream.IdleTimeoutSeconds = 300
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Upstream.CacheRetention)) {
+	case "", "long":
+		c.Upstream.CacheRetention = "long"
+	case "short", "off":
+		c.Upstream.CacheRetention = strings.ToLower(strings.TrimSpace(c.Upstream.CacheRetention))
+	default:
+		return fmt.Errorf("upstream.cache_retention: %q 不是合法值（long / short / off）", c.Upstream.CacheRetention)
 	}
 	if !strings.HasPrefix(c.Listen, ":") && !strings.Contains(c.Listen, ":") {
 		c.Listen = ":" + c.Listen

@@ -12,7 +12,6 @@ package upstream
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"sort"
@@ -197,8 +196,9 @@ func (c *Client) probeGlobalModels(a *auth.Auth) (names []string, infos []ModelI
 		}()
 		return ch
 	}
-	v3IDECh := probeV3(codeBuddyIDEUA)
-	v3CLICh := probeV3(codeBuddyCLIUA)
+	desktopUA := c.userAgent(a)
+	v3IDECh := probeV3(desktopUA)
+	v3CLICh := probeV3(c.userAgent(a))
 	enterpriseCh := make(chan probeResult, 1)
 	go func() {
 		// 企业端点家族：/v2 首选 → /console 兜底（既有探活序，零回归）。
@@ -367,27 +367,20 @@ func mergeEffortDefaults(primary, secondary map[string]string) map[string]string
 // globalModelsOnce 单端点探测。2xx + 解析出非空名单 → (names, infos, nil)；否则 (nil, nil, err)。
 func (c *Client) globalModelsOnce(a *auth.Auth, path string) ([]string, []ModelInfo, error) {
 	url := c.chatBase(a) + path // 按 realm 切 base：global 账号 → global base
-	req, err := http.NewRequest(http.MethodGet, url, nil)
+	data, err := c.doWith401Retry(a, func() (*http.Request, error) {
+		req, err := http.NewRequest(http.MethodGet, url, nil)
+		if err != nil {
+			return nil, err
+		}
+		c.CommonHeaders(req, a)
+		req.Header.Del("Content-Type")
+		req.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
+		return req, nil
+	})
 	if err != nil {
 		return nil, nil, err
 	}
-	c.CommonHeaders(req, a) // 共享请求头（Origin/Referer/UA），与 FetchModels 同款
-	// AccessToken 加锁快照（见 auth.AccessTokenValue：keepalive 刷新在 a.mu 内改写）。
-	req.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
-	resp, err := c.HTTP.Do(req)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		// 读失败 → 传输层错误：半截 body 不进解析（探测负缓存走 lastFail，不罚号）。
-		return nil, nil, fmt.Errorf("read body: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, nil, fmt.Errorf("global models status %d: %s", resp.StatusCode, truncate(string(raw), 120))
-	}
-	names, infos, _, _, err := parseGlobalModelNames(raw)
+	names, infos, _, _, err := parseGlobalModelNames(data)
 	return names, infos, err
 }
 

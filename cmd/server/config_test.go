@@ -720,6 +720,26 @@ func TestUpstreamUserAgentConfig(t *testing.T) {
 	}
 }
 
+func TestUpstreamOutboundAlignmentConfig(t *testing.T) {
+	c, err := ParseConfig([]byte(`{"upstream":{"cache_retention":"off","tls_fingerprint":false}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Upstream.CacheRetention != "off" || c.Upstream.TLSFingerprint == nil || *c.Upstream.TLSFingerprint {
+		t.Fatalf("outbound config=%+v", c.Upstream)
+	}
+	def, err := ParseConfig([]byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Upstream.CacheRetention != "long" || def.Upstream.TLSFingerprint == nil || !*def.Upstream.TLSFingerprint {
+		t.Fatalf("outbound defaults=%+v", def.Upstream)
+	}
+	if _, err := ParseConfig([]byte(`{"upstream":{"cache_retention":"invalid"}}`)); err == nil {
+		t.Fatal("invalid cache_retention accepted")
+	}
+}
+
 // TestLoadConfigPathIsDirectory config 路径是目录时给出可操作提示（Docker bind mount 陷阱）。
 // 复现：compose 挂载 ./config.json 但宿主机缺该文件 → Docker 创建同名目录 → 启动失败。
 // 旧行为只报 "read config: ... Incorrect function" 之类晦涩错误，无从排查。

@@ -9,45 +9,189 @@ package upstream
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/session"
 )
 
 // reportPath 活跃上报通道（实测）。
 const reportPath = "/v2/report"
+const eventReportDelay = 2000
+
+func NewRequestID() string { return session.NewUUIDv7Hex() }
 
 // billingJSON 发 billing 域（billingBase，codebuddy.cn）请求并解信封；body 为 nil 时不带请求体。
 // 与 travel.go 的 growthJSON 对称（growth 域走 chatBase + BillingHeaders；billing 域走 billingBase）。
 // report/checkin 等 billing 端点共用：请求头统一 BillingHeaders，信封与错误语义同 doJSON。
 func (c *Client) billingJSON(a *auth.Auth, method, path string, body any) (json.RawMessage, error) {
-	var rdr io.Reader
+	return c.billingDo(a, method, path, body, c.BillingHeaders, nil)
+}
+
+func (c *Client) billingDo(a *auth.Auth, method, path string, body any, headers func(*http.Request, *auth.Auth), extra []func(*http.Request)) (json.RawMessage, error) {
+	var payload []byte
 	if body != nil {
 		raw, err := json.Marshal(body)
 		if err != nil {
 			return nil, err
 		}
-		rdr = bytes.NewReader(raw)
+		payload = raw
 	}
-	req, err := http.NewRequest(method, c.billingBase(a)+path, rdr)
+	timeout := c.HTTP.Timeout
+	hc := c.HTTP
+	if timeout <= 0 || timeout > 8*time.Second {
+		cp := *c.HTTP
+		cp.Timeout = 8 * time.Second
+		hc = &cp
+	}
+	doOnce := func() (json.RawMessage, string, error) {
+		var bodyReader io.Reader
+		if payload != nil {
+			bodyReader = bytes.NewReader(payload)
+		}
+		req, err := http.NewRequestWithContext(context.Background(), method, c.billingBase(a)+path, bodyReader)
+		if err != nil {
+			return nil, "", err
+		}
+		headers(req, a)
+		for _, add := range extra {
+			add(req)
+		}
+		return c.doBillingHTTP(hc, req)
+	}
+	data, usedToken, err := doOnce()
+	if err != nil && IsRefreshableError(err) {
+		ok, rerr := c.RefreshAfter401(a, usedToken)
+		if ok && rerr == nil {
+			data, _, err = doOnce()
+		} else if rerr != nil && (isSessionDead(rerr) || strings.Contains(rerr.Error(), "12153")) {
+			return nil, rerr
+		} else if rerr != nil {
+			log.Printf("WARN: [upstream] billing %s refresh after 401: %v", path, rerr)
+		}
+	}
+	return data, err
+}
+
+// doWith401Retry adds the same one-time refresh-and-replay behavior to
+// non-billing WorkBuddy requests. The request builder must produce a fresh
+// body reader for each attempt.
+func (c *Client) doWith401Retry(a *auth.Auth, build func() (*http.Request, error)) (json.RawMessage, error) {
+	doOnce := func() (json.RawMessage, string, error) {
+		req, err := build()
+		if err != nil {
+			return nil, "", err
+		}
+		data, err := c.doJSON(req)
+		return data, bearerToken(req), err
+	}
+	data, usedToken, err := doOnce()
+	if err != nil && IsRefreshableError(err) && a != nil && a.RefreshTokenValue() != "" {
+		ok, rerr := c.RefreshAfter401(a, usedToken)
+		if ok && rerr == nil {
+			data, _, err = doOnce()
+		} else if rerr != nil && (isSessionDead(rerr) || strings.Contains(rerr.Error(), "12153")) {
+			return nil, rerr
+		}
+	}
+	return data, err
+}
+
+func (c *Client) doBillingHTTP(hc *http.Client, req *http.Request) (json.RawMessage, string, error) {
+	resp, err := doDecoded(hc, req)
 	if err != nil {
-		return nil, err
+		return nil, bearerToken(req), err
 	}
-	c.BillingHeaders(req, a)
-	return c.doJSON(req)
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, bearerToken(req), err
+	}
+	if resp.StatusCode >= 400 {
+		return nil, bearerToken(req), &Error{Kind: Classify(resp.StatusCode, string(raw)), Status: resp.StatusCode, Msg: truncate(string(raw), 200)}
+	}
+	var env apiEnvelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, bearerToken(req), err
+	}
+	if env.Code != 0 {
+		kind := Classify(resp.StatusCode, env.Msg)
+		if kind == ErrNone {
+			kind = ErrClient
+		}
+		return nil, bearerToken(req), &Error{Kind: kind, Status: resp.StatusCode, Msg: env.Msg}
+	}
+	return env.Data, bearerToken(req), nil
+}
+
+func IsRefreshableError(err error) bool {
+	var ue *Error
+	return errors.As(err, &ue) && ue.Status == http.StatusUnauthorized && ue.Kind != ErrSessionDead
+}
+
+func (c *Client) authServiceHeaders(req *http.Request, a *auth.Auth) {
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept-Encoding", acceptEncodingAxios)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Request-ID", session.NewUUIDv7Hex())
+	switch {
+	case c != nil && c.UserAgent != "":
+		req.Header.Set("User-Agent", c.UserAgent)
+	case c.attributionClientName() != "SaaS":
+		req.Header.Set("User-Agent", "axios/1.16.1")
+	}
+	if at := a.AccessTokenValue(); at != "" {
+		req.Header.Set("Authorization", "Bearer "+at)
+	}
+	req.Header.Set("X-User-Id", a.UID)
+	if a.IsEnterprise() {
+		req.Header.Set("X-Enterprise-Id", a.EnterpriseID)
+		req.Header.Set("X-Tenant-Id", a.EnterpriseID)
+	}
+	if d := chatDomain(a); d != "" {
+		req.Header.Set("X-Domain", d)
+	}
+	c.injectClientIdentity(req, a)
+}
+
+func (c *Client) authServiceJSON(a *auth.Auth, method, path string, body any, extra ...func(*http.Request)) (json.RawMessage, error) {
+	return c.billingDo(a, method, path, body, c.authServiceHeaders, extra)
+}
+
+func withBillingLanguage(a *auth.Auth) func(*http.Request) {
+	return func(req *http.Request) {
+		if a != nil && a.IsGlobal() {
+			req.Header.Set("Accept-Language", "en")
+		} else {
+			req.Header.Set("Accept-Language", "zh")
+		}
+	}
+}
+
+func (c *Client) withDeviceToken(a *auth.Auth) func(*http.Request) {
+	return func(req *http.Request) { c.injectDeviceToken(req, a) }
 }
 
 // billingMeterJSON 仅对 /billing/meter 族端点（get-user-resource / daily-checkin）
 // 按 realm 走双路径 fallback：global 先无 /v2 前缀，ErrNotFound 时二次换有 /v2 前缀
 // （上游新旧路径分叉）；cn 单路径（有 /v2）现状不变。仅 global realm 才有多路径。
 func (c *Client) billingMeterJSON(a *auth.Auth, paths []string, method string, body any) (json.RawMessage, error) {
+	return c.billingMeterJSONWithHeaders(a, paths, method, body, func(a *auth.Auth, method, path string, body any, _ ...func(*http.Request)) (json.RawMessage, error) {
+		return c.billingJSON(a, method, path, body)
+	})
+}
+
+func (c *Client) billingMeterJSONWithHeaders(a *auth.Auth, paths []string, method string, body any, call func(*auth.Auth, string, string, any, ...func(*http.Request)) (json.RawMessage, error), extra ...func(*http.Request)) (json.RawMessage, error) {
 	var lastErr error
 	for i, path := range paths {
-		data, err := c.billingJSON(a, method, path, body)
+		data, err := call(a, method, path, body, extra...)
 		if err == nil {
 			return data, nil
 		}
@@ -114,7 +258,7 @@ func (c *Client) ReportChatActivity(a *auth.Auth, conversationID, requestID stri
 // 对齐实际模型（如 Model_chat_GLM5.2 需 requestModelId=glm-5.2 与独立 requestID）。
 func (c *Client) ReportChatActivityModel(a *auth.Auth, conversationID, requestID, modelID, modelName string) error {
 	if requestID == "" {
-		requestID = conversationID
+		requestID = NewRequestID()
 	}
 	if modelID == "" {
 		modelID = "deepseek-v4-flash"
@@ -122,11 +266,12 @@ func (c *Client) ReportChatActivityModel(a *auth.Auth, conversationID, requestID
 	if modelName == "" {
 		modelName = modelID
 	}
-	now := time.Now().UnixMilli()
+	fp := c.eventFingerprint(a, cliSessionID(a))
+	now, _ := fp["timestamp"].(int64)
 	ev := chatRequestEvent{
 		EventCode:             "chat_request_send",
 		Timestamp:             now,
-		ReportDelay:           0,
+		ReportDelay:           eventReportDelay,
 		Mode:                  "craft",
 		ConversationID:        conversationID,
 		RequestID:             requestID,
@@ -162,6 +307,18 @@ func (c *Client) ReportChatActivityModel(a *auth.Auth, conversationID, requestID
 		UserID:                a.UID,
 	}
 	raw, err := json.Marshal([]chatRequestEvent{ev})
+	if err != nil {
+		return err
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err == nil {
+		for k, v := range fp {
+			if _, exists := obj[k]; !exists {
+				obj[k] = v
+			}
+		}
+		raw, err = json.Marshal([]map[string]any{obj})
+	}
 	if err != nil {
 		return err
 	}

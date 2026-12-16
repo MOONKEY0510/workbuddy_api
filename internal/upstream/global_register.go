@@ -26,8 +26,8 @@ import (
 )
 
 // globalWebUA 国际版 web 端 UA（注册完善页走 web 指纹，非桌面端 CLI 指纹）。
-const globalWebUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-	"(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+const globalWebUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 " +
+	"(KHTML, like Gecko) Chrome/138.0.7204.251 Safari/537.36"
 
 // GlobalCountry 可选注册地区（对应 get-country-code 的 list 元素）。
 type GlobalCountry struct {
@@ -64,9 +64,16 @@ func (c *Client) globalRegisterReq(method, url, token string, body any) (*http.R
 	base := c.globalRegisterBase()
 	req.Header.Set("User-Agent", globalWebUA)
 	req.Header.Set("Accept", "application/json, text/plain, */*")
+	req.Header.Set("Accept-Encoding", "gzip, deflate, br, zstd")
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", base)
 	req.Header.Set("Referer", base+"/")
+	req.Header.Set("X-Requested-With", "XMLHttpRequest")
+	req.Header.Set("X-Request-ID", NewRequestID())
+	req.Header.Set("X-Product", "SaaS")
+	req.Header.Set("X-Client-Platform", "macos")
+	req.Header.Set("X-Client-Product", "workbuddy-ai")
+	req.Header.Set("X-Client-Version", defaultClientVersionGlobal)
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -75,7 +82,7 @@ func (c *Client) globalRegisterReq(method, url, token string, body any) (*http.R
 
 // globalRegisterJSON 发注册链路请求并解外层信封（code/msg）。
 func (c *Client) globalRegisterJSON(req *http.Request) (code int, msg string, raw json.RawMessage, err error) {
-	resp, err := c.HTTP.Do(req)
+	resp, err := doDecoded(c.HTTP, req)
 	if err != nil {
 		return 0, "", nil, err
 	}

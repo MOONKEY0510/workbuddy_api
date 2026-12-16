@@ -39,6 +39,8 @@
     "user_agent": "",
     "client_version": "",
     "cli_version": "",
+    "cache_retention": "long",
+    "tls_fingerprint": true,
     "client_name": "",
     "device_token": "",
     "device_token_file": "",

@@ -154,6 +154,8 @@ func main() {
 	up.UserAgent = cfg.Upstream.UserAgent
 	up.ClientVersion = cfg.Upstream.ClientVersion
 	up.CliVersion = cfg.Upstream.CliVersion
+	up.CacheRetention = cfg.Upstream.CacheRetention
+	upstream.SetTLSMimic(cfg.Upstream.TLSFingerprint == nil || *cfg.Upstream.TLSFingerprint)
 	up.ClientName = cfg.Upstream.ClientName
 	up.DeviceToken = cfg.Upstream.DeviceToken
 	up.DeviceTokenFile = cfg.Upstream.DeviceTokenFile
@@ -430,6 +432,8 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	// 运行期热改必须走 SetSanitizeFingerprints（互斥保护）：直接写字段会与
 	// 并发的出站请求读取构成数据竞争。
 	up.SetSanitizeFingerprints(newCfg.Features.SanitizeBlacklistFingerprints)
+	up.CacheRetention = newCfg.Upstream.CacheRetention
+	upstream.SetTLSMimic(newCfg.Upstream.TLSFingerprint == nil || *newCfg.Upstream.TLSFingerprint)
 	p.SetBreaker(newCfg.Pool.BreakerThreshold, newCfg.BreakerCooldownDur, newCfg.BreakerCooldownMaxD)
 	p.SetMaxInFlight(newCfg.Pool.MaxInFlight)
 	p.SetMaxInFlightGlobal(newCfg.Pool.MaxInFlightGlobal)

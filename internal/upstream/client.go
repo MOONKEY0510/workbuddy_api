@@ -22,6 +22,7 @@ import (
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/logfmt"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/session"
 )
 
 // ErrKind 错误分类，pool 据此决定冷却时长。
@@ -563,6 +564,11 @@ func Classify(status int, body string) ErrKind {
 	if IsModelBlocked(status, body) {
 		return ErrModelBlocked
 	}
+	// 11153 is a request-shape/route rejection, not a dead credential. It must
+	// be checked before the generic 401 fallback and before refresh retries.
+	if status == http.StatusUnauthorized && hasBusinessCode(body, "11153") {
+		return ErrBadParams
+	}
 	// 402：真正的计费余额耗尽状态码，最严、最不可自愈，最先判。
 	if status == http.StatusPaymentRequired {
 		return ErrHardCredit
@@ -726,11 +732,14 @@ type Client struct {
 	UserAgent string
 
 	// ClientVersion WorkBuddy 客户端版本段（出站 UA 的 `WorkBuddy/<ver>` + X-IDE-Version）。
-	// 空 = 内置默认（对齐官方 5.5.4 分发包）。
+	// 空 = 内置默认（CN 5.13.1 / Global 5.12.4）。
 	ClientVersion string
 
-	// CliVersion 出站 UA 中 `CLI/<ver>` 段版本。空 = 内置默认（官方内置 CLI 2.137.1）。
+	// CliVersion 出站 UA 的 CLI 段及 harnessMetadata 版本。空 = 按域取官方默认。
 	CliVersion string
+
+	// CacheRetention: long, short, or off (use existing upstream default). Caller values win.
+	CacheRetention string
 
 	// ClientName 用量归属头取值（X-Product / X-IDE-Name / X-IDE-Type / X-IDE-Version）。
 	// 空 = 旧行为：X-Product="SaaS"，不设 X-IDE-*（向后兼容，不突变归因）。
@@ -746,6 +755,11 @@ type Client struct {
 
 	// DeviceTokenFile 设备 token 文件路径兜底（宿主落盘的桌面端 token，5 分钟读取缓存）。
 	DeviceTokenFile string
+
+	refreshMu       sync.Mutex
+	refreshInFlight map[string]*refreshFlight
+	refresh401Fail  map[string]refresh401Failure
+	HarnessTracker  *session.HarnessTracker
 
 	ChatBaseCN    string
 	BillingBaseCN string
@@ -773,6 +787,8 @@ func New() *Client {
 		HTTP:                 &http.Client{Timeout: 120 * time.Second, Transport: tr},
 		ChatHTTP:             &http.Client{Timeout: 0, Transport: tr}, // 无总时长；首字节由 ResponseHeaderTimeout 管
 		SanitizeFingerprints: true,
+		CacheRetention:       "long",
+		HarnessTracker:       session.NewHarnessTracker(),
 		ChatBaseCN:           "https://copilot.tencent.com",
 		BillingBaseCN:        "https://www.codebuddy.cn",
 		WebBaseCN:            "https://www.workbuddy.cn",
@@ -834,6 +850,7 @@ const (
 	dailyCheckinPath   = "/billing/meter/daily-checkin"        // global 首选
 	billingMeterPathV2 = "/v2/billing/meter/get-user-resource" // CN 现状 / global fallback
 	dailyCheckinPathV2 = "/v2/billing/meter/daily-checkin"
+	checkinStatusPath  = "/v2/billing/meter/checkin-activity-status"
 )
 
 // billingMeterPaths 按 realm 返回 billing/meter 域路径候选序列：
@@ -960,7 +977,7 @@ func (c *Client) webBase(a *auth.Auth) string {
 // body 读失败（连接中断/空闲掐流/截断）返回普通错误（非 *Error）——半截 body 不进
 // Classify，不参与账号惩罚（传输层故障不该喂熔断误罚号）。
 func (c *Client) doJSON(req *http.Request) (json.RawMessage, error) {
-	resp, err := c.HTTP.Do(req)
+	resp, err := doDecoded(c.HTTP, req)
 	if err != nil {
 		return nil, err
 	}
@@ -1014,86 +1031,7 @@ const refreshTokenExpiresInMax = 10 * 365 * 24 * time.Hour
 //     独占 a.mu，阻塞同账号的 SaveAtomic / 其他刷新（issue:持锁 120s I/O）。
 //   - 写回前重新校验快照一致性：若锁外期间另一 goroutine 已完成刷新（refreshToken
 //     已变），本次结果直接采用（新 token 已生效），不再重复写回。
-func (c *Client) RefreshToken(a *auth.Auth) error {
-	// 第 1 段（锁内）：读快照。
-	a.Lock()
-	rtSnapshot := a.RefreshToken
-	atBefore := a.AccessToken
-	a.Unlock()
-	if strings.TrimSpace(rtSnapshot) == "" {
-		return fmt.Errorf("no refreshToken")
-	}
-
-	endpoint := c.chatBase(a) + "/v2/plugin/auth/token/refresh"
-	ctx, cancel := context.WithTimeout(context.Background(), refreshIOTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
-	if err != nil {
-		return err
-	}
-	// RefreshHeaders 读取 a 的字段（domain/uid 等）注入请求头——需在锁内取快照值，
-	// 用一个显式逐字段拷贝的临时 auth 构造头（不拷贝 sync.Mutex，避免 vet copies-lock）。
-	a.Lock()
-	hdrSnapshot := auth.Auth{
-		AccessToken:  a.AccessToken,
-		RefreshToken: rtSnapshot,
-		ExpiresAt:    a.ExpiresAt,
-		Domain:       a.Domain,
-		UID:          a.UID,
-		EnterpriseID: a.EnterpriseID,
-		Nickname:     a.Nickname,
-		DeviceToken:  a.DeviceToken,
-	}
-	a.Unlock()
-	c.RefreshHeaders(req, &hdrSnapshot)
-
-	// 网络 I/O（锁外，30s 上限）。
-	data, err := c.doJSON(req)
-	if err != nil {
-		return err
-	}
-	var tok struct {
-		AccessToken  string `json:"accessToken"`
-		RefreshToken string `json:"refreshToken"`
-		ExpiresIn    int64  `json:"expiresIn"`
-		Domain       string `json:"domain"`
-	}
-	if err := json.Unmarshal(data, &tok); err != nil || tok.AccessToken == "" {
-		return fmt.Errorf("refresh_failed: no accessToken in response — re-login required")
-	}
-
-	// 第 2 段（锁内）：校验快照一致后写回。
-	a.Lock()
-	defer a.Unlock()
-	// 写回守卫是 AND 语义：锁外期间另一刷新已完成 → 两 token 必同时变化（实测 R-D：
-	// refresh 响应 accessToken/refreshToken 总是一起 rotate，写回也同时写两个），AND
-	// 即「并发刷新已完成」判据；AND 与 OR 在真实形态下等价。唯 OR 会额外放弃的
-	// 「只有单 token 变化」（如手工只改 auth 文件一个字段）不构成放弃条件——本次
-	// 结果覆盖手工编辑。
-	if a.AccessToken != atBefore && a.RefreshToken != rtSnapshot {
-		// 锁外期间另一 goroutine 已完成刷新：新 token 已生效，本次结果不必再写
-		// （实测 R-E：服务端无 rotation 撤销，并发双刷新拿到的两个新 token 都有效，
-		// 后写覆盖先写二者等价可用；提前返回避免无意义覆盖与 ExpiresAt 抖动）。
-		return nil
-	}
-	a.AccessToken = tok.AccessToken
-	if tok.RefreshToken != "" {
-		a.RefreshToken = tok.RefreshToken
-	}
-	if tok.Domain != "" {
-		a.Domain = tok.Domain
-	}
-	// preserveExpiry：响应缺 expiresIn 时保留旧过期时间，避免刷新风暴。
-	// 实测 R-D 响应恒带 expiresIn=5184000（60d）——缺省分支仅为防御，保留旧值
-	// 避免过期判定漂移。同理，超过 10 年的 expiresIn 按脏值处理保留旧值：
-	// 实测 JWT exp-iat 与 expiresIn 严格自洽（R-F），超量级值只会是上游脏数据，
-	// 照写会把 ExpiresAt 推到荒谬未来 → NeedsRefresh 永假 → token 永不刷新
-	// 反而真过期失效。
-	if tok.ExpiresIn > 0 && time.Duration(tok.ExpiresIn)*time.Second < refreshTokenExpiresInMax {
-		a.ExpiresAt = time.Now().Add(time.Duration(tok.ExpiresIn) * time.Second).Unix()
-	}
-	return nil
-}
+// Token refresh implementation lives in refresh.go.
 
 // ChatStream 发 chat 请求并返回原始 SSE body 流（调用方负责 Close）。
 // 等价于 ChatStreamContext(context.Background(), ...)：不带调用方取消语义。
@@ -1126,31 +1064,41 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if meta.MessageID == "" {
+		meta.MessageID = session.NewUUIDv7Hex()
+	}
+	if meta.ConversationID == "" {
+		meta.ConversationID = session.NewUUIDv7()
+	}
+	if meta.ConversationRequestID == "" {
+		meta.ConversationRequestID = session.NewUUIDv7Hex()
+	}
+	if meta.HarnessStep == nil && c.HarnessTracker != nil {
+		step := c.HarnessTracker.Peek(meta.ConversationRequestID)
+		meta.HarnessStep = &step
+	}
 	prepared := c.prepareBody(body, a.Realm(), a.UID, meta.ConversationID)
+	prepared = InjectOfficialBodyFieldsWithOpts(prepared, OfficialBodyOpts{
+		CliVersion:     c.cliVersion(a),
+		CacheRetention: c.CacheRetention,
+		HarnessStep:    meta.HarnessStep,
+	})
 	if c.globalOn(a) {
 		prepared = ensureConsoleSystem(prepared)
 	}
-	// reqCtx 的 cancel 在每个出口显式调用（Do 失败 / ≥400 / 成功分支移交 monitorBody），
-	// 循环本身各分支必 return——无循环尾兜底代码（此前外层 var cancel 从未赋值 +
-	// 尾部不可达 cancel() 是潜伏 nil-panic，已删；chatPaths 恒非空由构造保证）。
-	for _, path := range c.chatPaths(a) {
-		endpoint := c.chatBase(a) + path
-		req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(prepared))
+	for replay := 0; replay < 2; replay++ {
+		req, err := http.NewRequest(http.MethodPost, c.chatBase(a)+chatCompletionsPath, bytes.NewReader(prepared))
 		if err != nil {
 			return nil, 0, nil, err
 		}
 		c.ChatHeaders(req, a, clientIP, meta)
-		// 从调用方 ctx 派生：保留取消传播（父 ctx 取消 → 本 ctx 取消），
-		// 同时 monitorBody.Close 仍能独立 cancel 本分支（空闲掐流）。
+		usedToken := bearerToken(req)
 		reqCtx, cancel := context.WithCancel(ctx)
 		req = req.WithContext(reqCtx)
-		resp, err := c.chatHTTP().Do(req)
+		resp, err := doDecoded(c.chatHTTP(), req)
 		if err != nil {
 			cancel()
 			log.Printf("ERR: [upstream] chat_stream acct=%s: transport error: %v", logfmt.Label(a.UID, a.Nickname), err)
-			// 传输层失败 → 清空共享连接池的空闲连接（连接层加固）：失败连接可能仍
-			// 留在空闲池里，下一个请求会继续捡到它——仅靠 IdleConnTimeout 等过期
-			// 不够，主动清池才断根。
 			roundTripCloseIdle(c.chatHTTP().Transport)
 			return nil, 0, nil, err
 		}
@@ -1158,8 +1106,6 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 			raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 			resp.Body.Close()
 			cancel()
-			// body 读失败（掐流/截断）→ 传输层错误：半截 raw 不交回调用方进 Classify，
-			// 否则 handler 侧 applyErrorPolicy 会按误判分类罚号。
 			if rerr != nil {
 				log.Printf("ERR: [upstream] chat_stream acct=%s: read body: %v", logfmt.Label(a.UID, a.Nickname), rerr)
 				return nil, 0, nil, fmt.Errorf("read body: %w", rerr)
@@ -1167,9 +1113,16 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 			kind := Classify(resp.StatusCode, string(raw))
 			log.Printf("WARN: [upstream] chat_stream acct=%s: upstream %d %s body=%s",
 				logfmt.Label(a.UID, a.Nickname), resp.StatusCode, kind, truncate(string(raw), 200))
-			// ≥400 直接返回（#119 后 global 单路径 /v2，chat 层无 fallback 链）。
-			// 分类一次、随 Kind 信封返回（含 Retry-After 头解析）：
-			// ErrNone 是防御分支（≥400 不应产生 None），返回原文让 handler 兜底。
+			if replay == 0 && IsRefreshable401(resp.StatusCode, string(raw)) && a.RefreshTokenValue() != "" {
+				ok, rerr := c.RefreshAfter401(a, usedToken)
+				if ok && rerr == nil {
+					continue
+				}
+				if rerr != nil {
+					log.Printf("WARN: [upstream] chat_stream refresh after 401 acct=%s: %v",
+						logfmt.Label(a.UID, a.Nickname), rerr)
+				}
+			}
 			if kind == ErrNone {
 				return nil, resp.StatusCode, raw, nil
 			}
@@ -1177,8 +1130,6 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 			if d, ok := ParseRetryAfter(resp.Header); ok {
 				ue.RetryAfter = d
 			}
-			// 排队响应把头形态之外的建议等待放在 body（data.retry_after）；
-			// 后写覆盖（body 是上游更具体的口径），供 handler 回 Retry-After。
 			if kind == ErrQueueWait {
 				if q := ParseQueueWait(string(raw)); q.RetryAfter > 0 {
 					ue.RetryAfter = q.RetryAfter
@@ -1186,13 +1137,6 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 			}
 			return nil, resp.StatusCode, raw, ue
 		}
-		// 排队等待也可能以 200 + JSON 信封（非 SSE）返回：首字节 '{' 说明这不是事件流，
-		// 预读一小段判定；命中排队按 429 语义返回（否则下游会把整段 JSON 当"空流"
-		// 记成 upstream_parse，客户端收到 502 假失败）。非排队 JSON 原样回放。
-		//
-		// **仅对非事件流响应预读**（Content-Type 不含 text/event-stream）：SSE 一律
-		// 原样交给 relay，绝不在上游首字节/首帧到达前多等一步——流式请求的响应头
-		// 时延保持不变（慢模型首帧本就慢，不叠加任何网关侧阻塞）。
 		br := bufio.NewReader(resp.Body)
 		var head []byte
 		if !strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
@@ -1211,13 +1155,10 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 				}
 			}
 		}
-		// 成功分支：cancel 所有权交给 monitorBody（其 Close 会 cancel）；
-		// IdleTimeout<=0 时 monitorBody 原样返回底流、无人调 cancel——可接受：
-		// 取消传播由 http.Transport 在 body Close / 父 ctx 取消时处理，连接正常清理。
 		return monitorBody(multiReaderBody{io.MultiReader(bytes.NewReader(head), br), resp.Body},
 			c.IdleTimeout, cancel), resp.StatusCode, nil, nil
 	}
-	panic("unreachable: chatPaths is never empty") // for range 空集时编译器仍要求兜底 return；chatPaths 恒非空（构造保证），永不触达
+	panic("unreachable: chat replay loop always returns")
 }
 
 // ModelInfo 动态模型信息（含 maxInputTokens/maxOutputTokens + 上游模型对象全字段）。
@@ -1359,7 +1300,7 @@ const codeBuddyIDEUA = "CodeBuddyIDE/4.12.0 CodeBuddy/4.12.0"
 //     但 **IDE 响应体积更大**（26003B vs 21111B），故「完整能力」应理解为**单条字段更全**，
 //     而非模型更多。两路各有独有模型，缺一不可。
 //  2. 该常量仅用于 global 侧第二路探测；CN 侧仍走 codeBuddyIDEUA 单路。
-const codeBuddyCLIUA = "CLI/2.63.2 CodeBuddy/2.63.2"
+const codeBuddyCLIUA = "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0"
 
 // FetchModels 调上游动态模型接口（CN 侧；global 账号见 global_models.go 家族）。
 //
@@ -1451,26 +1392,22 @@ func mergeModelInfos(primary, secondary []ModelInfo) []ModelInfo {
 func (c *Client) fetchEnterpriseModels(a *auth.Auth) ([]ModelInfo, error) {
 	// 局部变量名避开 url（本包已 import net/url，同名会造成阅读混淆）。
 	endpoint := c.chatBase(a) + "/console/enterprises/personal/models"
-	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	raw, err := c.doWith401Retry(a, func() (*http.Request, error) {
+		req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+		if err != nil {
+			return nil, err
+		}
+		c.CommonHeaders(req, a)
+		req.Header.Del("Content-Type")
+		req.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
+		return req, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	c.CommonHeaders(req, a) // 复用共享请求头（Origin/Referer/UA/Accept/Content-Type）
-	// AccessToken 加锁快照（见 auth.AccessTokenValue：keepalive 刷新在 a.mu 内改写）。
-	req.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
-	resp, err := c.HTTP.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		// 读失败 → 传输层错误（handler 侧该路径不 NoteError）。
-		return nil, fmt.Errorf("read body: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("models api status %d: %s", resp.StatusCode, truncate(string(raw), 120))
-	}
+	// doJSON returns env.Data, while the legacy parser below expects the full
+	// envelope. Re-wrap the payload once before decoding it.
+	raw = wrapModelEnvelope(raw)
 	var env struct {
 		Code int `json:"code"`
 		Data struct {
@@ -1519,12 +1456,23 @@ func (c *Client) fetchEnterpriseModels(a *auth.Auth) ([]ModelInfo, error) {
 	return out, nil
 }
 
+func wrapModelEnvelope(raw []byte) []byte {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil {
+		return raw
+	}
+	if _, hasCode := obj["code"]; hasCode {
+		return raw
+	}
+	return append(append([]byte(`{"code":0,"data":`), raw...), '}')
+}
+
 // fetchV3Models 单路探测 /v3/config（IDE UA 完整能力版，见 codeBuddyIDEUA）。
 // v3 面取全量 models（不按 agents[cli] 过滤，与 global 探测口径一致），按同一
 // nonChatModel 规则剔除非对话条目（selected 会选模型报 code=11102）。
 // 失败返回错误（调用方降级为仅企业端点）。
 func (c *Client) fetchV3Models(a *auth.Auth) ([]ModelInfo, error) {
-	byID, err := c.fetchV3ConfigModelMap(a, codeBuddyIDEUA)
+	byID, err := c.fetchV3ConfigModelMap(a, c.userAgent(a))
 	if err != nil {
 		return nil, err
 	}
@@ -1729,37 +1677,33 @@ func v3ConfigDomain(a *auth.Auth, chatBase string) string {
 // ua 为该次请求的 User-Agent；空串等价 codeBuddyIDEUA。该端点对 UA 敏感且**不同 UA 下发
 // 不同模型集合**（见 codeBuddyCLIUA 注释），global 探测据此并发两路取并集。
 func (c *Client) fetchV3ConfigModelMap(a *auth.Auth, ua string) (map[string]ModelInfo, error) {
-	req, err := http.NewRequest(http.MethodGet, c.chatBase(a)+"/v3/config", nil)
+	raw, err := c.doWith401Retry(a, func() (*http.Request, error) {
+		req, err := http.NewRequest(http.MethodGet, c.chatBase(a)+"/v3/config", nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Accept-Encoding", acceptEncodingAxios)
+		req.Header.Set("Accept", "application/json, text/plain, */*")
+		req.Header.Set("X-Requested-With", "XMLHttpRequest")
+		req.Header.Set("Connection", "close")
+		req.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
+		if a != nil && a.UID != "" {
+			req.Header.Set("X-User-Id", a.UID)
+		}
+		req.Header.Set("X-Domain", v3ConfigDomain(a, c.chatBase(a)))
+		req.Header.Set("X-Product", "SaaS")
+		if ua == "" {
+			ua = c.userAgent(a)
+		}
+		req.Header.Set("User-Agent", ua)
+		c.injectClientIdentity(req, a)
+		return req, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Accept", "application/json, text/plain, */*")
-	req.Header.Set("X-Requested-With", "XMLHttpRequest")
-	// AccessToken 加锁快照（同 fetchEnterpriseModels）。
-	req.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
-	if a != nil && a.UID != "" {
-		req.Header.Set("X-User-Id", a.UID)
-	}
-	req.Header.Set("X-Domain", v3ConfigDomain(a, c.chatBase(a)))
-	req.Header.Set("X-Product", "SaaS")
-	if ua == "" {
-		ua = codeBuddyIDEUA
-	}
-	req.Header.Set("User-Agent", ua)
-	c.injectCodeBuddyRequest(req)
-	resp, err := c.HTTP.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	if err != nil {
-		// 读失败 → 传输层错误：半截 body 不进解析（不罚号）。
-		return nil, fmt.Errorf("read body: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("v3/config status %d: %s", resp.StatusCode, truncate(string(raw), 120))
-	}
+	// Keep this parser on the same full-envelope input as before.
+	raw = wrapModelEnvelope(raw)
 	var env struct {
 		Code int `json:"code"`
 		Data struct {
@@ -1873,7 +1817,7 @@ func (c *Client) CreditPackages(a *auth.Auth) ([]CreditPackage, int64, int64, er
 		"PackageEndTimeRangeBegin": now.Format(packageEndLayout),
 		"PackageEndTimeRangeEnd":   now.Add(365 * 101 * 24 * time.Hour).Format(packageEndLayout),
 	}
-	data, err := c.billingMeterJSON(a, c.billingMeterPaths(a), http.MethodPost, body)
+	data, err := c.billingMeterJSONWithHeaders(a, c.billingMeterPaths(a), http.MethodPost, body, c.authServiceJSON, withBillingLanguage(a))
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -1987,7 +1931,7 @@ func (c *Client) UserResourceDetailed(a *auth.Auth, soon time.Duration) (remain,
 		"PackageEndTimeRangeBegin": now.Format(packageEndLayout),
 		"PackageEndTimeRangeEnd":   now.Add(365 * 101 * 24 * time.Hour).Format(packageEndLayout),
 	}
-	data, err := c.billingMeterJSON(a, c.billingMeterPaths(a), http.MethodPost, body)
+	data, err := c.billingMeterJSONWithHeaders(a, c.billingMeterPaths(a), http.MethodPost, body, c.authServiceJSON, withBillingLanguage(a))
 	if err != nil {
 		return 0, 0, 0, err
 	}
@@ -2082,7 +2026,24 @@ func packageRemainUsed(a respAccount) (remain, used, size int64) {
 
 // DailyCheckin 执行每日签到。已签到（业务 code 非 0）也返回错误，调用方按 msg 区分。
 func (c *Client) DailyCheckin(a *auth.Auth) error {
-	_, err := c.billingMeterJSON(a, c.checkinMeterPaths(a), http.MethodPost, map[string]any{})
+	// Match the desktop daemon: check whether check-in is enabled and already
+	// completed before issuing the mutation. A status lookup failure must not
+	// suppress a normal check-in attempt.
+	if data, err := c.authServiceJSON(a, http.MethodPost, checkinStatusPath, map[string]any{}, c.withDeviceToken(a)); err == nil {
+		var status struct {
+			Active         bool `json:"active"`
+			TodayCheckedIn bool `json:"today_checked_in"`
+		}
+		if json.Unmarshal(data, &status) == nil {
+			if !status.Active {
+				return &Error{Kind: ErrClient, Status: http.StatusOK, Msg: "签到活动未开启"}
+			}
+			if status.TodayCheckedIn {
+				return &Error{Kind: ErrClient, Status: http.StatusOK, Msg: "今天已签到（签到状态）"}
+			}
+		}
+	}
+	_, err := c.billingMeterJSONWithHeaders(a, c.checkinMeterPaths(a), http.MethodPost, map[string]any{}, c.authServiceJSON, c.withDeviceToken(a))
 	return err
 }
 

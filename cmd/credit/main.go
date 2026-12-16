@@ -18,15 +18,18 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
 )
 
-const billingBaseCN = "https://www.codebuddy.cn"
+const billingBaseCN = "https://www.workbuddy.cn"
 
 // billingBaseGlobal 国际版计费域。global 账号打 CN 域会得到 401：
 // www.codebuddy.cn 不认 workbuddy.ai 的 token（实测 401，workbuddy.ai 同 token 为 code=0）。
@@ -132,7 +135,17 @@ func fetchUserResource(af *authFile) (remain, used, size int64, packs int, err e
 	}
 	req.Header.Set("Authorization", "Bearer "+af.Auth.AccessToken)
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept-Encoding", "gzip, compress, deflate, br")
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Request-ID", fmt.Sprintf("%032x", uint64(time.Now().UnixNano())))
+	req.Header.Set("X-Product", "SaaS")
+	req.Header.Set("X-Client-Platform", "macos")
+	req.Header.Set("X-Client-Version", "5.13.1")
+	product := "WorkBuddy"
+	if base == billingBaseGlobal {
+		product = "workbuddy-ai"
+	}
+	req.Header.Set("X-Client-Product", product)
 	if af.Account.UID != "" {
 		req.Header.Set("X-User-Id", af.Account.UID)
 	}
@@ -149,6 +162,11 @@ func fetchUserResource(af *authFile) (remain, used, size int64, packs int, err e
 		return 0, 0, 0, 0, err
 	}
 	defer resp.Body.Close()
+	var bodyReader io.Reader = resp.Body
+	if dec, ok := upstream.DecodeBody(resp.Header.Get("Content-Encoding"), resp.Body); ok {
+		defer dec.Close()
+		bodyReader = dec
+	}
 	if resp.StatusCode >= 400 {
 		return 0, 0, 0, 0, fmt.Errorf("http %d", resp.StatusCode)
 	}
@@ -164,7 +182,7 @@ func fetchUserResource(af *authFile) (remain, used, size int64, packs int, err e
 			} `json:"Response"`
 		} `json:"data"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
+	if err := json.NewDecoder(bodyReader).Decode(&env); err != nil {
 		return 0, 0, 0, 0, err
 	}
 	if env.Code != 0 {

@@ -117,12 +117,14 @@ func (c *Client) claimCompensationWeb(a *auth.Auth) error {
 	// 头形状 = plans-usage 抓包 + 同域 ClaimReward 的 Bearer/身份头先例。
 	req.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
 	req.Header.Set("Accept", "application/json, text/plain, */*")
+	req.Header.Set("Accept-Encoding", "gzip, compress, deflate, br")
 	req.Header.Set("x-client-platform", "web")
 	req.Header.Set("Origin", base)
 	req.Header.Set("Referer", base+"/profile/plans-usage")
-	if ua := c.userAgent(a); ua != "" {
+	if ua := c.defaultDaemonUA(a); ua != "" {
 		req.Header.Set("User-Agent", ua)
 	}
+	c.injectClientIdentity(req, a)
 	if a.UID != "" {
 		req.Header.Set("X-User-Id", a.UID)
 	}

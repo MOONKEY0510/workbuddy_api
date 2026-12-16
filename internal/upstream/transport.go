@@ -73,8 +73,11 @@ func newDialer() *net.Dialer {
 //     和复用期都能被快速识别（见 dialTimeout/dialKeepAlive 注释）。
 func newTransport() *http.Transport {
 	dialer := newDialer()
-	return &http.Transport{
+	t := &http.Transport{
 		DialContext: dialer.DialContext,
+		// DialTLSContext captures this config. HTTP/1.1 servers should not be
+		// advertised an ALPN protocol, so force HTTP/1.1 for the TLS dialer.
+		TLSClientConfig: &tls.Config{NextProtos: []string{"http/1.1"}},
 		// 空 TLSNextProto（非 nil）真正禁 h2：见函数注释。必须 make 而非 nil——
 		// nil 表示「让标准库注入默认 h2 映射」（kongjianguan 实测：设
 		// ForceAttemptHTTP2=false 后日志仍报 h2 timeout，正是这个陷阱）。
@@ -85,6 +88,10 @@ func newTransport() *http.Transport {
 		IdleConnTimeout:       idleConnTimeout,
 		ResponseHeaderTimeout: responseHeaderTimeout,
 	}
+	// Capture the config pointer so a later TLSClientConfig assignment remains
+	// observable by the callback.
+	t.DialTLSContext = dialTLSMimic(dialer.DialContext, &t.TLSClientConfig)
+	return t
 }
 
 // closeIdler 实现该接口的 RoundTripper 支持清空空闲连接池（*http.Transport、

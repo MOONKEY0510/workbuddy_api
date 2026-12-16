@@ -32,11 +32,17 @@ type Auth struct {
 	//
 	// 命名注记：Go 不允许字段与方法同名，持久化字段用未导出 realm，计算访问器用
 	// 导出的 Realm()（跨包调用全部走方法）。Parse/SaveAtomic/login 在包内读写字段。
-	realm        string
-	UID          string
-	EnterpriseID string
-	Nickname     string
-	FilePath     string // 来源文件；refresh 后原子写回此处
+	realm              string
+	UID                string
+	EnterpriseID       string
+	Nickname           string
+	FilePath           string // 来源文件；refresh 后原子写回此处
+	DepartmentFullName string
+	DepartmentSet      bool
+	AccountType        *string
+	OneIDAccountID     *string
+	IDP                *string
+	TokenType          *string
 
 	// DeviceToken 设备风控 Token（X-Device-Token 头），来源 auth 文件的 device_token 键。
 	// 缺省为空 = 不注入该头（容器内无桌面端 Turing SDK 的常见部署）。
@@ -89,6 +95,39 @@ func (a *Auth) RefreshTokenValue() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.RefreshToken
+}
+
+// DepartmentValue returns the enterprise department full name, if present.
+func (a *Auth) DepartmentValue() string {
+	if a == nil {
+		return ""
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.DepartmentFullName
+}
+
+// AccountTypeValue returns the account type without exposing mutable storage.
+func (a *Auth) AccountTypeValue() string {
+	if a == nil {
+		return ""
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.AccountType == nil {
+		return ""
+	}
+	return *a.AccountType
+}
+
+// IsEnterprise reports whether this credential represents an enterprise account.
+func (a *Auth) IsEnterprise() bool {
+	if a == nil {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return strings.TrimSpace(a.EnterpriseID) != ""
 }
 
 // globalEnabled 全局开关：global realm 是否路由（D5 双保险）。
@@ -223,16 +262,21 @@ func Parse(raw []byte) (*Auth, error) {
 	if _, nested := probe["auth"]; nested {
 		var n struct {
 			Auth struct {
-				AccessToken  string `json:"accessToken"`
-				RefreshToken string `json:"refreshToken"`
-				ExpiresAt    int64  `json:"expiresAt"`
-				Domain       string `json:"domain"`
-				Realm        string `json:"realm"`
+				AccessToken  string  `json:"accessToken"`
+				RefreshToken string  `json:"refreshToken"`
+				ExpiresAt    int64   `json:"expiresAt"`
+				Domain       string  `json:"domain"`
+				Realm        string  `json:"realm"`
+				TokenType    *string `json:"tokenType"`
 			} `json:"auth"`
 			Account struct {
-				UID          string `json:"uid"`
-				EnterpriseID string `json:"enterpriseId"`
-				Nickname     string `json:"nickname"`
+				UID                string  `json:"uid"`
+				EnterpriseID       string  `json:"enterpriseId"`
+				Nickname           string  `json:"nickname"`
+				DepartmentFullName *string `json:"departmentFullName"`
+				Type               *string `json:"type"`
+				OneIDAccountID     *string `json:"oneidAccountId"`
+				IDP                *string `json:"idp"`
 			} `json:"account"`
 			// DeviceToken 顶层 device_token（嵌套形与扁平形共用；手写时无需嵌进 auth 对象）。
 			DeviceToken string `json:"device_token"`
@@ -241,41 +285,58 @@ func Parse(raw []byte) (*Auth, error) {
 			return nil, fmt.Errorf("storage_parse_error: %w", err)
 		}
 		a = Auth{
-			AccessToken:  n.Auth.AccessToken,
-			RefreshToken: n.Auth.RefreshToken,
-			ExpiresAt:    n.Auth.ExpiresAt,
-			Domain:       n.Auth.Domain,
-			realm:        n.Auth.Realm,
-			UID:          n.Account.UID,
-			EnterpriseID: n.Account.EnterpriseID,
-			Nickname:     n.Account.Nickname,
-			DeviceToken:  n.DeviceToken,
+			AccessToken:        n.Auth.AccessToken,
+			RefreshToken:       n.Auth.RefreshToken,
+			ExpiresAt:          n.Auth.ExpiresAt,
+			Domain:             n.Auth.Domain,
+			realm:              n.Auth.Realm,
+			UID:                n.Account.UID,
+			EnterpriseID:       n.Account.EnterpriseID,
+			Nickname:           n.Account.Nickname,
+			DeviceToken:        n.DeviceToken,
+			DepartmentFullName: derefString(n.Account.DepartmentFullName),
+			DepartmentSet:      n.Account.DepartmentFullName != nil,
+			AccountType:        n.Account.Type,
+			OneIDAccountID:     n.Account.OneIDAccountID,
+			IDP:                n.Account.IDP,
+			TokenType:          n.Auth.TokenType,
 		}
 	} else {
 		var f struct {
-			AccessToken  string `json:"accessToken"`
-			RefreshToken string `json:"refreshToken"`
-			ExpiresAt    int64  `json:"expiresAt"`
-			Domain       string `json:"domain"`
-			Realm        string `json:"realm"`
-			UID          string `json:"uid"`
-			EnterpriseID string `json:"enterpriseId"`
-			Nickname     string `json:"nickname"`
-			DeviceToken  string `json:"device_token"`
+			AccessToken        string  `json:"accessToken"`
+			RefreshToken       string  `json:"refreshToken"`
+			ExpiresAt          int64   `json:"expiresAt"`
+			Domain             string  `json:"domain"`
+			Realm              string  `json:"realm"`
+			UID                string  `json:"uid"`
+			EnterpriseID       string  `json:"enterpriseId"`
+			Nickname           string  `json:"nickname"`
+			DeviceToken        string  `json:"device_token"`
+			DepartmentFullName *string `json:"departmentFullName"`
+			Type               *string `json:"type"`
+			OneIDAccountID     *string `json:"oneidAccountId"`
+			IDP                *string `json:"idp"`
+			TokenType          *string `json:"tokenType"`
 		}
 		if err := json.Unmarshal(raw, &f); err != nil {
 			return nil, fmt.Errorf("storage_parse_error: %w", err)
 		}
 		a = Auth{
-			AccessToken:  f.AccessToken,
-			RefreshToken: f.RefreshToken,
-			ExpiresAt:    f.ExpiresAt,
-			Domain:       f.Domain,
-			realm:        f.Realm,
-			UID:          f.UID,
-			EnterpriseID: f.EnterpriseID,
-			Nickname:     f.Nickname,
-			DeviceToken:  f.DeviceToken,
+			AccessToken:        f.AccessToken,
+			RefreshToken:       f.RefreshToken,
+			ExpiresAt:          f.ExpiresAt,
+			Domain:             f.Domain,
+			realm:              f.Realm,
+			UID:                f.UID,
+			EnterpriseID:       f.EnterpriseID,
+			Nickname:           f.Nickname,
+			DeviceToken:        f.DeviceToken,
+			DepartmentFullName: derefString(f.DepartmentFullName),
+			DepartmentSet:      f.DepartmentFullName != nil,
+			AccountType:        f.Type,
+			OneIDAccountID:     f.OneIDAccountID,
+			IDP:                f.IDP,
+			TokenType:          f.TokenType,
 		}
 	}
 	if strings.TrimSpace(a.AccessToken) == "" {
@@ -310,6 +371,22 @@ func (a *Auth) SaveAtomic() error {
 			"nickname":     a.Nickname,
 		},
 	}
+	account := doc["account"].(map[string]any)
+	if a.DepartmentSet || a.DepartmentFullName != "" {
+		account["departmentFullName"] = a.DepartmentFullName
+	}
+	if a.AccountType != nil {
+		account["type"] = *a.AccountType
+	}
+	if a.OneIDAccountID != nil {
+		account["oneidAccountId"] = *a.OneIDAccountID
+	}
+	if a.IDP != nil {
+		account["idp"] = *a.IDP
+	}
+	if a.TokenType != nil {
+		doc["auth"].(map[string]any)["tokenType"] = *a.TokenType
+	}
 	// DeviceToken 非空才写回顶层 device_token：避免在无该字段的旧文件里引入空键
 	// （保持与插件 OAuth 输出形状一致，插件读取忽略未知键）。
 	if a.DeviceToken != "" {
@@ -333,6 +410,13 @@ func (a *Auth) SaveAtomic() error {
 		return errors.New(msg)
 	}
 	return os.Rename(tmp, a.FilePath)
+}
+
+func derefString(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
 }
 
 // LoadDir 扫描并解析 dir 下 workbuddy*.json；解析失败的文件静默跳过（启动日志由调用方统计）。

@@ -14,12 +14,16 @@ import (
 
 const (
 	// defaultClientVersion 出站 WorkBuddy 客户端版本段（UA 的 `WorkBuddy/<ver>` 与
-	// 白名单头组的 X-IDE-Version）。对齐官方 WorkBuddy Desktop 分发包版本（5.5.4）。
+	// 白名单头组的 X-IDE-Version）。对齐官方 WorkBuddy Desktop 分发包版本
+	// （CN 5.13.1 / Global 5.12.4）。
 	// config upstream.client_version 可覆盖（空 = 内置默认）。
-	defaultClientVersion = "5.5.4"
-	// defaultCliVersion 出站 UA 中 `CLI/<ver>` 段版本。对齐官方内置 CLI（2.137.1）。
+	defaultClientVersionCN     = "5.13.1"
+	defaultClientVersionGlobal = "5.12.4"
+	// defaultCliVersion 出站 UA 中 `CLI/<ver>` 段版本。对齐官方内置 CLI
+	// （CN 2.185.0 / Global 2.181.0）。
 	// config upstream.cli_version 可覆盖（空 = 内置默认）。
-	defaultCliVersion = "2.137.1"
+	defaultCliVersionCN     = "2.185.0"
+	defaultCliVersionGlobal = "2.181.0"
 
 	originRefererCN     = "https://www.codebuddy.cn"
 	originRefererGlobal = "https://www.workbuddy.ai"
@@ -36,19 +40,47 @@ func originRefererFor(a *auth.Auth) string {
 
 // clientVersion 生效的 WorkBuddy 客户端版本：Client.ClientVersion 非空则取之，
 // 否则内置默认 defaultClientVersion。
-func (c *Client) clientVersion() string {
+func (c *Client) clientVersion(a *auth.Auth) string {
 	if c != nil && c.ClientVersion != "" {
 		return c.ClientVersion
 	}
-	return defaultClientVersion
+	if a != nil && a.IsGlobal() {
+		return defaultClientVersionGlobal
+	}
+	return defaultClientVersionCN
 }
 
 // cliVersion 生效的 CLI 版本：Client.CliVersion 非空则取之，否则内置默认 defaultCliVersion。
-func (c *Client) cliVersion() string {
+func (c *Client) cliVersion(a *auth.Auth) string {
 	if c != nil && c.CliVersion != "" {
 		return c.CliVersion
 	}
-	return defaultCliVersion
+	if a != nil && a.IsGlobal() {
+		return defaultCliVersionGlobal
+	}
+	return defaultCliVersionCN
+}
+
+func applicationNameFor(a *auth.Auth) string {
+	if a != nil && a.IsGlobal() {
+		return "workbuddy-ai"
+	}
+	return "WorkBuddy"
+}
+
+func (c *Client) defaultDaemonUA(a *auth.Auth) string {
+	app, v := applicationNameFor(a), c.clientVersion(a)
+	return app + "/" + v + " " + app + "/" + v + " CLI/" + c.cliVersion(a)
+}
+
+func (c *Client) daemonUserAgent(a *auth.Auth) string {
+	if c != nil && c.UserAgent != "" {
+		return c.UserAgent
+	}
+	if c.attributionClientName() == "SaaS" {
+		return ""
+	}
+	return c.defaultDaemonUA(a)
 }
 
 // defaultWorkBuddyUAFor 组装默认客户端出站 UA（官方桌面端 RestOperations 层形状）：
@@ -59,11 +91,11 @@ func (c *Client) cliVersion() string {
 // global 账号送错平台段（`WorkBuddy` 非 `WorkBuddy AI`）可能触发上游 403 code 11140
 // "request illegal" 风控。官方无任何 UA 随机化，故默认确定性。
 func (c *Client) defaultWorkBuddyUAFor(a *auth.Auth) string {
-	platform := "WorkBuddy"
+	app := "WorkBuddy"
 	if a != nil && a.IsGlobal() {
-		platform = "WorkBuddy AI"
+		app = applicationNameFor(a)
 	}
-	return "WorkBuddy/" + c.clientVersion() + " " + platform + "/" + c.clientVersion() + " CLI/" + c.cliVersion()
+	return "WorkBuddy/" + c.clientVersion(a) + " " + app + "/" + c.clientVersion(a) + " CLI/" + c.cliVersion(a)
 }
 
 // defaultWorkBuddyUA 返回 CN 形态的默认 UA（默认账号形态即 CN，零回归兼容既有调用/测试）。
@@ -85,11 +117,11 @@ func (c *Client) userAgent(a *auth.Auth) string {
 // billingUA 白名单类（billing/checkin/banner）出站 UA：单段 `WorkBuddy/<clientVersion>`
 // （官方 banner 显式覆写形态，不带 CLI 段）。默认生效（伪造官方桌面端指纹）；
 // 显式 client_name="SaaS" 才不设 UA（还原旧行为，Go 默认 UA）。
-func (c *Client) billingUA() string {
+func (c *Client) billingUA(a *auth.Auth) string {
 	if c == nil || c.attributionClientName() == "SaaS" {
 		return ""
 	}
-	return "WorkBuddy/" + c.clientVersion()
+	return "WorkBuddy/" + c.clientVersion(a)
 }
 
 // resolveDeviceToken 解析本次请求的 X-Device-Token 取值。
@@ -106,6 +138,15 @@ func (c *Client) resolveDeviceToken(a *auth.Auth) string {
 		return readDeviceTokenFile(c.DeviceTokenFile)
 	}
 	return ""
+}
+
+// ResolveDeviceTokenForLogin returns the configured global or per-account
+// device token for the pre-authentication auth/state request.
+func (c *Client) ResolveDeviceTokenForLogin() string {
+	if c == nil {
+		return ""
+	}
+	return c.resolveDeviceToken(nil)
 }
 
 // injectDeviceToken 在 req 注入 X-Device-Token 头（仅当取到非空 token）。
@@ -145,24 +186,15 @@ func (c *Client) injectAccountStableHeaders(req *http.Request, a *auth.Auth) {
 
 // CommonHeaders 设置所有 API 共享的请求头。
 func (c *Client) CommonHeaders(req *http.Request, a *auth.Auth) {
-	req.Header.Set("Content-Type", "application/json")
-	// Accept 非流式默认 application/json（D6：去掉宽松的 text/plain, */*）。
-	// chat 流式路径在 ChatHeaders 覆盖为 event-stream。
-	req.Header.Set("Accept", "application/json")
+	if req.Method != http.MethodGet && req.Method != http.MethodHead {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept-Encoding", acceptEncodingAxios)
+	req.Header.Set("Accept", "application/json, text/plain, */*")
 	req.Header.Set("X-Requested-With", "XMLHttpRequest")
-	origin := originRefererFor(a)
-	req.Header.Set("Origin", origin)
-	req.Header.Set("Referer", origin+"/")
 	req.Header.Set("User-Agent", c.userAgent(a))
-	// X-CodeBuddy-Request: 1（官方客户端风控闸门头，所有 API 请求必带，D1）。
-	req.Header.Set("X-CodeBuddy-Request", "1")
-	// Accept-Language 按 realm 切（D5）：CN zh-CN，global en-US。官方客户端按账号域
-	// 发对应语言标识，对齐避免上游风控按语言缺失误判。
-	req.Header.Set("Accept-Language", acceptLanguageFor(a))
-	// X-Machine-ID / X-Session-ID：按 uid 稳定派生的账号级设备头（见
-	// injectAccountStableHeaders）。注入在 CommonHeaders——chat 经 ChatHeaders
-	// 叠加 CommonHeaders 天然继承；billing 域另行注入，全出站覆盖。
-	c.injectAccountStableHeaders(req, a)
+	req.Header.Set("X-Product", "SaaS")
+	c.injectClientIdentity(req, a)
 }
 
 // acceptLanguageFor 按账号 realm 返回 Accept-Language：global → en-US，cn → zh-CN。
@@ -185,9 +217,14 @@ func (c *Client) injectCodeBuddyRequest(req *http.Request) {
 // 复用同值；TraceID 透传入站值（空 = 回落 conversationRequestID）。
 // messageID（消息级，每条独立）由 ChatHeaders 内部生成，无需外部可见。
 type ChatMeta struct {
-	ConversationID        string // X-Conversation-ID：body 提取的入站值，空则不发（透传优先，不伪造）
+	ConversationID        string // X-Conversation-ID：入站值优先，缺失由调用方生成稳定 UUID v7
 	ConversationRequestID string // X-Conversation-Request-ID / X-Root-Request-ID：聚合主键，必发
 	TraceID               string // X-Trace-ID：入站透传值，空则回落 conversationRequestID
+	MessageID             string
+	HarnessStep           *session.HarnessStep
+	ExpertID              string
+	ExpertTeamTask        bool
+	Protected             bool
 }
 
 // ChatHeaders 在 common 之上加 chat 专属的账号头。
@@ -197,45 +234,49 @@ type ChatMeta struct {
 // meta 为会话头族元数据（纯新增，不改既有头），见 injectConversationHeaders。
 func (c *Client) ChatHeaders(req *http.Request, a *auth.Auth, clientIP string, meta ChatMeta) {
 	c.CommonHeaders(req, a)
-	// chat 流式 Accept 覆盖 CommonHeaders 的非流式默认（D6）。
-	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("X-Agent-Intent", "craft")
+	req.Header.Set("X-Agent-Type", "main")
+	req.Header.Set("X-Agent-Runtime", "local-agent")
 	// AccessToken 加锁快照：keepalive 定时刷新会在 a.mu 内改写它，锁外直读构成数据竞争
 	// （见 auth.AccessTokenValue 注释）。
 	if at := a.AccessTokenValue(); at != "" {
 		req.Header.Set("Authorization", "Bearer "+at)
-	} else {
-		req.Header.Set("X-No-Authorization", "1")
 	}
 	if a.UID != "" {
 		req.Header.Set("X-User-Id", a.UID)
-	} else {
-		req.Header.Set("X-No-User-Id", "1")
 	}
 	// 安全红线：绝不在 chat 请求里携带 X-Refresh-Token。
 	// 企业与域头按 realm 分发：CN 走既有分支（EnterpriseID/Domain 原样透传，缺省 X-No-*）；
 	// global 账号由 injectGlobalChatHeaders 统一覆写为国际客户端形态
 	// （X-No-Enterprise-Id=1 声明无企业 + X-Domain=www.workbuddy.ai 声明国际版域），
 	// 且不回退 X-Domain 到登录会话原值——对齐 intl 项目出站头。
-	if a != nil && !a.IsGlobal() {
-		if a.EnterpriseID != "" {
-			req.Header.Set("X-Enterprise-Id", a.EnterpriseID)
-		} else {
-			req.Header.Set("X-No-Enterprise-Id", "1")
-		}
-		if d := a.DomainValue(); d != "" {
-			req.Header.Set("X-Domain", d)
-		} else {
-			req.Header.Set("X-No-Department-Info", "1")
-		}
-	} else {
-		c.injectGlobalChatHeaders(req, a)
+	if a.IsEnterprise() {
+		req.Header.Set("X-Enterprise-Id", a.EnterpriseID)
+		req.Header.Set("X-Tenant-Id", a.EnterpriseID)
 	}
-	// 用量归属头：默认伪造 WorkBuddy 桌面端指纹（client_name="SaaS" 还原旧行为）。
-	c.injectAttribution(req)
+	if d := chatDomain(a); d != "" {
+		req.Header.Set("X-Domain", d)
+	}
+	if dept := a.DepartmentValue(); dept != "" {
+		req.Header.Set("X-Department-Info", dept)
+	}
+	// Official CLI identity and OpenAI SDK headers are distinct from the CLI UA.
+	c.injectAttribution(req, a)
+	c.injectClientIdentity(req, a)
+	c.injectSDKHeaders(req, a)
 	// 客户端 IP 透传（仅 PassthroughIP=true 且本次请求带 IP）。
 	c.injectClientIP(req, clientIP)
 	// 设备风控头：auth 每号 > config 全局 > 文件兜底；空则不注入。
 	c.injectDeviceToken(req, a)
+	if meta.ExpertID != "" {
+		req.Header.Set("X-Expert-Id", meta.ExpertID)
+		if meta.ExpertTeamTask {
+			req.Header.Set("X-Expert-Team-Task", "true")
+		}
+	}
+	if meta.Protected {
+		req.Header.Set("X-Moderation-Type", `["protected"]`)
+	}
 	// 会话头族（对话/请求/消息/B3 链路），见 injectConversationHeaders。
 	c.injectConversationHeaders(req, meta)
 }
@@ -271,16 +312,18 @@ func (c *Client) injectConversationHeaders(req *http.Request, meta ChatMeta) {
 	if convReqID == "" {
 		// 零值 meta（直接调 ChatHeaders 的调用方/测试）也要保证聚合主键必发：
 		// 本级补一个 32 hex，调用方（handler）已生成稳定的不走到这里。
-		convReqID = session.NewMessageID()
+		convReqID = session.NewUUIDv7Hex()
 	}
-	messageID := session.NewMessageID()
+	messageID := meta.MessageID
+	if messageID == "" {
+		messageID = session.NewUUIDv7Hex()
+	}
 	if meta.ConversationID != "" {
 		req.Header.Set("X-Conversation-ID", meta.ConversationID)
 	}
 	req.Header.Set("X-Conversation-Request-ID", convReqID)
 	req.Header.Set("X-Conversation-Message-ID", messageID)
 	req.Header.Set("X-Request-ID", messageID)
-	req.Header.Set("X-Root-Request-ID", convReqID)
 	traceID := meta.TraceID
 	if traceID == "" {
 		traceID = convReqID
@@ -291,8 +334,15 @@ func (c *Client) injectConversationHeaders(req *http.Request, meta ChatMeta) {
 		b3Trace = messageID // 非法 B3 TraceId → 回落恒 32 hex 的消息级 ID
 	}
 	req.Header.Set("X-B3-TraceId", b3Trace)
-	req.Header.Set("X-B3-SpanId", messageID[:16])
+	spanID := session.NewMessageID()[:16]
+	req.Header.Set("X-B3-SpanId", spanID)
 	req.Header.Set("X-B3-Sampled", "1")
+	w3cTrace := strings.ToLower(b3Trace)
+	if len(w3cTrace) == 16 {
+		w3cTrace = strings.Repeat("0", 16) + w3cTrace
+	}
+	req.Header.Set("traceparent", "00-"+w3cTrace+"-"+spanID+"-01")
+	req.Header.Set("b3", strings.ToLower(b3Trace)+"-"+spanID+"-1")
 }
 
 // validTraceID 判断 B3 TraceId 是否合法：16 或 32 位 hex（大小写均可）。
@@ -327,7 +377,7 @@ func (c *Client) attributionClientName() string {
 // + X-IDE-Name/Type/Product="WorkBuddy" + X-IDE-Version=client_version，上游用量归因
 // 不再出现 client/agentPurpose 为空的「网关特征」。显式 ClientName="SaaS" 还原旧行为
 // （仅 X-Product="SaaS"，不设 X-IDE-*）；配其他值则四头跟随该值。
-func (c *Client) injectAttribution(req *http.Request) {
+func (c *Client) injectAttribution(req *http.Request, a *auth.Auth) {
 	name := c.attributionClientName()
 	if name == "SaaS" {
 		req.Header.Set("X-Product", "SaaS")
@@ -336,8 +386,135 @@ func (c *Client) injectAttribution(req *http.Request) {
 	req.Header.Set("X-Agent-Purpose", "conversation")
 	req.Header.Set("X-IDE-Name", name)
 	req.Header.Set("X-IDE-Type", name)
-	req.Header.Set("X-IDE-Version", c.clientVersion())
-	req.Header.Set("X-Product", name)
+	req.Header.Set("X-IDE-Version", c.clientVersion(a))
+	if a == nil || !a.IsGlobal() {
+		req.Header.Set("X-Agent-Core", "agent-cli")
+	}
+	req.Header.Set("X-Private-Data", "true")
+	req.Header.Set("X-Product", "SaaS")
+}
+
+const (
+	stainlessPackageVersion = "7.39.0"
+	stainlessTimeout        = "1200"
+	stainlessRetryCount     = "0"
+	nodeRuntimeVersion      = "v22.21.1"
+)
+
+func chatDomain(a *auth.Auth) string {
+	if a != nil && a.IsGlobal() {
+		return "www.workbuddy.ai"
+	}
+	if a != nil {
+		return a.DomainValue()
+	}
+	return ""
+}
+
+func (c *Client) injectClientIdentity(req *http.Request, a *auth.Auth) {
+	if c.attributionClientName() == "SaaS" {
+		return
+	}
+	if req.Header.Get("X-Client-Version") == "" {
+		req.Header.Set("X-Client-Version", c.clientVersion(a))
+	}
+	if req.Header.Get("X-Client-Platform") == "" {
+		if p := clientPlatform(deviceOS); p != "" {
+			req.Header.Set("X-Client-Platform", p)
+		}
+	}
+	if req.Header.Get("X-Client-Product") == "" {
+		req.Header.Set("X-Client-Product", applicationNameFor(a))
+	}
+}
+
+func (c *Client) injectSDKHeaders(req *http.Request, a *auth.Auth) {
+	if c.attributionClientName() == "SaaS" {
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		return
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-Stainless-Retry-Count", stainlessRetryCount)
+	req.Header.Set("X-Stainless-Timeout", stainlessTimeout)
+	req.Header.Set("X-Stainless-Lang", "js")
+	req.Header.Set("X-Stainless-Package-Version", stainlessPackageVersion)
+	req.Header.Set("X-Stainless-OS", stainlessOS(deviceOS))
+	req.Header.Set("X-Stainless-Arch", stainlessArch(deviceArch))
+	req.Header.Set("X-Stainless-Runtime", "node")
+	req.Header.Set("X-Stainless-Runtime-Version", nodeRuntimeVersion)
+}
+
+func clientPlatform(platform string) string {
+	p := strings.ToLower(platform)
+	switch {
+	case strings.Contains(p, "mac") || strings.Contains(p, "darwin"):
+		return "macos"
+	case strings.Contains(p, "win"):
+		return "windows"
+	case strings.Contains(p, "linux"):
+		return "linux"
+	default:
+		return ""
+	}
+}
+
+func stainlessOS(platform string) string {
+	switch strings.ToLower(platform) {
+	case "darwin":
+		return "MacOS"
+	case "win32":
+		return "Windows"
+	case "linux":
+		return "Linux"
+	case "":
+		return "Unknown"
+	default:
+		return "Other:" + strings.ToLower(platform)
+	}
+}
+
+func stainlessArch(arch string) string {
+	switch arch {
+	case "x64", "x86_64":
+		return "x64"
+	case "arm64", "aarch64":
+		return "arm64"
+	case "":
+		return "unknown"
+	default:
+		return "other:" + arch
+	}
+}
+
+func (c *Client) frameworkHeaders(req *http.Request, a *auth.Auth, ua ...string) {
+	req.Header.Set("Accept", "application/json, text/plain, */*")
+	req.Header.Set("Accept-Encoding", acceptEncodingAxios)
+	req.Header.Set("X-Requested-With", "XMLHttpRequest")
+	if req.Header.Get("X-Request-ID") == "" {
+		req.Header.Set("X-Request-ID", session.NewUUIDv7Hex())
+	}
+	req.Header.Set("X-Product", "SaaS")
+	effectiveUA := c.daemonUserAgent(a)
+	if len(ua) > 0 {
+		effectiveUA = ua[0]
+	}
+	if effectiveUA != "" {
+		req.Header.Set("User-Agent", effectiveUA)
+	}
+	if at := a.AccessTokenValue(); at != "" {
+		req.Header.Set("Authorization", "Bearer "+at)
+	}
+	if a.UID != "" {
+		req.Header.Set("X-User-Id", a.UID)
+	}
+	if a.IsEnterprise() {
+		req.Header.Set("X-Enterprise-Id", a.EnterpriseID)
+		req.Header.Set("X-Tenant-Id", a.EnterpriseID)
+	}
+	if d := chatDomain(a); d != "" {
+		req.Header.Set("X-Domain", d)
+	}
+	c.injectClientIdentity(req, a)
 }
 
 // injectClientIP 在 PassthroughIP 开启时把 clientIP 参数透传给上游（三等价头）。
@@ -373,39 +550,23 @@ func ExtractClientIP(r *http.Request) string {
 // UA 语义：默认**不设置**（保持现状，Go 客户端自带默认 UA）；仅当显式配置
 // c.UserAgent 非空才覆盖——避免默认路径给 billing 引入新的 UA 指纹。
 func (c *Client) BillingHeaders(req *http.Request, a *auth.Auth) {
-	// AccessToken 加锁快照（同 ChatHeaders：keepalive 可在 a.mu 内改写）。
-	req.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Content-Type", "application/json")
-	c.injectCodeBuddyRequest(req)
-	// Accept-Language 按 realm 切（D5，billing 域未走 CommonHeaders，单独注入）。
-	req.Header.Set("Accept-Language", acceptLanguageFor(a))
-	if c != nil && c.UserAgent != "" {
-		req.Header.Set("User-Agent", c.UserAgent)
-	} else if ua := c.billingUA(); ua != "" {
-		req.Header.Set("User-Agent", ua)
-	}
-	if a.UID != "" {
-		req.Header.Set("X-User-Id", a.UID)
-	}
-	if a.EnterpriseID != "" {
-		req.Header.Set("X-Enterprise-Id", a.EnterpriseID)
-		req.Header.Set("X-Tenant-Id", a.EnterpriseID)
-	}
-	if d := a.DomainValue(); d != "" {
-		req.Header.Set("X-Domain", d)
-	}
+	c.frameworkHeaders(req, a)
 	// 设备风控头：billing 域（report/travel/balance/checkin）同样注入。
 	c.injectDeviceToken(req, a)
 }
 
 // RefreshHeaders refresh 端点专属头（X-Refresh-Token 只允许出现在这里）。
 func (c *Client) RefreshHeaders(req *http.Request, a *auth.Auth) {
-	c.CommonHeaders(req, a)
+	c.frameworkHeaders(req, a)
 	req.Header.Set("X-Refresh-Token", a.RefreshToken)
 	if a.EnterpriseID != "" {
 		req.Header.Set("X-Enterprise-Id", a.EnterpriseID)
 	}
 	// X-Auth-Refresh-Source 对齐官方客户端 refresh 渠道标识 "plugin"（D3）。
 	req.Header.Set("X-Auth-Refresh-Source", "plugin")
+	if a != nil && a.IsGlobal() {
+		req.Header.Set("X-Domain", "www.workbuddy.ai")
+	} else if req.Header.Get("X-Domain") == "" {
+		req.Header.Set("X-Domain", "www.workbuddy.cn")
+	}
 }

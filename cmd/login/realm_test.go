@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -165,5 +166,18 @@ func TestBuildLoginOutputRealmAlwaysSet(t *testing.T) {
 				t.Errorf("realm=%q want %q", m, c.wantRealm)
 			}
 		})
+	}
+}
+
+func TestLoginHeadersUseCurrentDesktopIdentity(t *testing.T) {
+	for _, origin := range []string{originRefererCN, originRefererGlobal} {
+		req, _ := http.NewRequest(http.MethodPost, origin+"/v2/plugin/auth/state", nil)
+		commonHeaders(origin)(req)
+		if req.Header.Get("Origin") != "" || req.Header.Get("Referer") != "" {
+			t.Fatalf("legacy origin headers present: %v", req.Header)
+		}
+		if req.Header.Get("X-Product") != "SaaS" || req.Header.Get("X-Client-Platform") != "macos" {
+			t.Fatalf("missing desktop identity: %v", req.Header)
+		}
 	}
 }

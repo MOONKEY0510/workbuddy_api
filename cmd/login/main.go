@@ -10,7 +10,7 @@
 //
 // --realm 默认 cn。按 realm 切换上游端点与 Origin/Referer：
 //
-//	cn     → https://copilot.tencent.com（Origin: https://www.codebuddy.cn）
+//	cn     → https://www.workbuddy.cn
 //	global → https://www.workbuddy.ai（Origin: https://www.workbuddy.ai）
 //
 // state 落盘带 realm，poll 读回校验与命令行 --realm 一致（防混域）。
@@ -31,15 +31,17 @@ import (
 	"time"
 
 	auth2 "github.com/linguo2625469/workbuddy2api-panel/internal/auth"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
 )
 
 // 上游常量：CN → copilot.tencent.com（Origin 为 codebuddy.cn）；global → www.workbuddy.ai
 // （base 与 Origin/Referer 同域）。端点 URL 由 realmConfig 按 realm 动态拼出，不再硬编码。
 const (
-	upstreamBaseCN      = "https://copilot.tencent.com"
+	upstreamBaseCN      = "https://www.workbuddy.cn"
 	upstreamBaseGlobal  = "https://www.workbuddy.ai"
-	clientUA            = "CLI/2.63.2 CodeBuddy/2.63.2"
-	originRefererCN     = "https://www.codebuddy.cn"
+	clientUA            = "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0"
+	clientUAGlobal      = "workbuddy-ai/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0"
+	originRefererCN     = "https://www.workbuddy.cn"
 	originRefererGlobal = "https://www.workbuddy.ai"
 )
 
@@ -65,12 +67,20 @@ func realmConfig(realm string) (base, origin string) {
 // 返回 func(*http.Request)，由调用方按 realm 选定的 origin 构造一次后复用。
 func commonHeaders(origin string) func(*http.Request) {
 	return func(req *http.Request) {
+		ua := clientUA
+		product := "WorkBuddy"
+		if origin == originRefererGlobal {
+			ua, product = clientUAGlobal, "workbuddy-ai"
+		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/plain, */*")
+		req.Header.Set("Accept-Encoding", "gzip, compress, deflate, br")
 		req.Header.Set("X-Requested-With", "XMLHttpRequest")
-		req.Header.Set("Origin", origin)
-		req.Header.Set("Referer", origin+"/")
-		req.Header.Set("User-Agent", clientUA)
+		req.Header.Set("User-Agent", ua)
+		req.Header.Set("X-Product", "SaaS")
+		req.Header.Set("X-Client-Platform", "macos")
+		req.Header.Set("X-Client-Product", product)
+		req.Header.Set("X-Client-Version", strings.Split(strings.Split(ua, " ")[0], "/")[1])
 	}
 }
 
@@ -98,7 +108,12 @@ func doJSON(client *http.Client, method, fullURL string, headers func(*http.Requ
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
+	bodyReader := resp.Body
+	if dec, ok := upstream.DecodeBody(resp.Header.Get("Content-Encoding"), resp.Body); ok {
+		defer dec.Close()
+		bodyReader = dec
+	}
+	raw, _ := io.ReadAll(bodyReader)
 	if resp.StatusCode >= 400 {
 		return nil, resp.StatusCode, fmt.Errorf("http_error: upstream %d", resp.StatusCode)
 	}
@@ -207,7 +222,11 @@ func validateRealmMatch(stateRealm, cliRealm string) error {
 // （可注入临时文件便于测试）。空 realm 视为缺省（调用方已归一）。
 func runURL(base, origin, realm, statePath string, client *http.Client, out io.Writer) {
 	headers := commonHeaders(origin)
-	data, _, err := doJSON(client, http.MethodPost, base+"/v2/plugin/auth/state?platform=CLI", headers, bytes.NewReader([]byte("{}")))
+	platform := "workbuddy"
+	if realm == realmGlobal {
+		platform = "workbuddy-ai"
+	}
+	data, _, err := doJSON(client, http.MethodPost, base+"/v2/plugin/auth/state?platform="+platform, headers, bytes.NewReader([]byte("{}")))
 	if err != nil {
 		fatal("auth state failed: %v", err)
 	}
@@ -270,7 +289,11 @@ func runPoll(base, origin, realm, statePath string, client *http.Client, out io.
 		headers(r)
 		r.Header.Set("Authorization", "Bearer "+tok.AccessToken)
 	}
-	if acctRaw, _, errAcct := doJSON(client, http.MethodGet, base+"/v2/plugin/login/account?state="+ls.State, acctHeaders, nil); errAcct == nil {
+	accountURL := base + "/v2/plugin/account"
+	if realm == realmGlobal {
+		accountURL += "?state=" + ls.State
+	}
+	if acctRaw, _, errAcct := doJSON(client, http.MethodGet, accountURL, acctHeaders, nil); errAcct == nil {
 		_ = json.Unmarshal(acctRaw, &acct)
 	}
 	oraw, _ := json.Marshal(buildLoginOutput(tok, realm, acct))

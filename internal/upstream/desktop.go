@@ -1,11 +1,11 @@
-// desktop.go 桌面客户端（WorkBuddy Desktop 5.5.6）行为指纹上报。
+// desktop.go 桌面客户端（WorkBuddy Desktop CN 5.13.1 / Global 5.12.4）行为指纹上报。
 //
 // 来源：2026-09-12 Sunny 抓包实测（data/desktop-task-protocol.md）。桌面端点亮
 // 「需电脑端」类任务的关键不是独立端点，而是同一 POST /v2/report 通道上
 // **不同的客户端指纹**：
 //
 //	POST https://copilot.tencent.com/v2/report        ← chatBase（CLI 上报走 billingBase）
-//	User-Agent: WorkBuddy/5.5.6 WorkBuddy/5.5.6 CLI/2.137.1
+//	User-Agent: WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0
 //	X-Domain: copilot.tencent.com, X-Product: SaaS, X-User-Id: <uid>
 //	Body: [ {...event...} ]                           ← 数组
 //
@@ -31,6 +31,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
@@ -39,12 +40,52 @@ import (
 const (
 	desktopReportPath    = "/v2/report"
 	desktopAppearanceSet = "/v2/user-asset/appearance/set"
-	// desktopUA 实测桌面客户端 UA（5.5.6 内嵌 CLI 2.137.1）。
-	desktopUA = "WorkBuddy/5.5.6 WorkBuddy/5.5.6 CLI/2.137.1"
+	// Desktop profile aligned with the current macOS arm64 package. Version
+	// fields are rendered dynamically from the account realm.
+	deviceOS                 = "darwin"
+	deviceArch               = "arm64"
+	deviceOSRelease          = "24.6.0"
+	deviceCPUModel           = "Apple M2"
+	deviceCPUCores           = 8
+	deviceMemoryGB           = 16
+	desktopCommitCN          = "61cd03a9f38abd03b26b467a1606cd7ee9ebdf1b"
+	desktopReleaseDateCN     = int64(1796898039985)
+	desktopCommitGlobal      = "59e2205b2b3942b3578cea867a676a1032508380"
+	desktopReleaseDateGlobal = int64(1796730650529)
 )
+
+func (c *Client) desktopUA(a *auth.Auth) string { return c.defaultDaemonUA(a) }
 
 // desktopBase 桌面端 /v2/report 与 user-asset 走 chatBase（copilot.tencent.com）。
 func (c *Client) desktopBase(a *auth.Auth) string { return c.chatBase(a) }
+
+func desktopBuild(a *auth.Auth) (string, int64) {
+	if a != nil && a.IsGlobal() {
+		return desktopCommitGlobal, desktopReleaseDateGlobal
+	}
+	return desktopCommitCN, desktopReleaseDateCN
+}
+
+func formatUUID(b []byte) string {
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+func desktopDigest(a *auth.Auth, salt string) []byte {
+	sum := sha256.Sum256([]byte(salt + ":" + a.UID))
+	return sum[:16]
+}
+
+func desktopMachineID(a *auth.Auth) string {
+	b := desktopDigest(a, "machine")
+	return strings.ToUpper(formatUUID(b))
+}
+
+func cliSessionID(a *auth.Auth) string {
+	b := desktopDigest(a, "cli-session")
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return formatUUID(b)
+}
 
 // deriveID 由 uid 稳定派生一个 36 位 hex 设备标识（machineId/qimei36 复用），
 // 幂等：同一账号每次生成相同值，模拟固定设备。
@@ -57,32 +98,46 @@ func deriveID(a *auth.Auth, salt string) string {
 type DesktopEvent map[string]any
 
 // desktopFingerprint 公共桌面指纹字段（注入每个事件，覆盖同名业务键）。
-func desktopFingerprint(a *auth.Auth) map[string]any {
+func (c *Client) eventFingerprint(a *auth.Auth, sessionID string) map[string]any {
 	now := time.Now().UnixMilli()
-	return map[string]any{
+	commit, released := desktopBuild(a)
+	ver := c.clientVersion(a)
+	fp := map[string]any{
 		"timezone":     "Asia/Shanghai",
 		"reportDelay":  2000,
 		"userId":       a.UID,
 		"username":     a.Nickname,
 		"userNickname": a.Nickname,
 		"product":      "SaaS",
-		"releaseDate":  int64(1789036585355),
-		"commit":       "5f9692923c93033111c51ad7b003eb80204a9b75",
+		"releaseDate":  released,
+		"commit":       commit,
 		"ideName":      "WorkBuddy",
 		"ideType":      "WorkBuddy",
-		"ideVersion":   "5.5.6",
-		"machineId":    deriveID(a, "machine"),
-		"sessionId":    deriveID(a, "session"),
+		"ideVersion":   ver,
+		"machineId":    desktopMachineID(a),
+		"sessionId":    sessionID,
 		"extName":      "workbuddy-desktop",
-		"extVersion":   "5.5.6",
-		"os":           "win32",
-		"arch":         "x64",
-		"osVersion":    "10.0.26220",
-		"cpuCores":     20,
-		"memorySize":   24,
-		"timestamp":    now,
+		"extVersion":   ver,
+		"os":           deviceOS,
+		"arch":         deviceArch,
+		"osVersion":    deviceOSRelease,
+		"cpuModel":     deviceCPUModel,
+		"cpuCores":     deviceCPUCores,
+		"memorySize":   deviceMemoryGB,
+		"timestamp":    now - 2000,
 		"presentAt":    now,
 	}
+	if a.IsEnterprise() {
+		fp["enterpriseId"] = a.EnterpriseID
+	}
+	if d := a.DepartmentValue(); d != "" {
+		fp["enterprise"] = d
+	}
+	return fp
+}
+
+func (c *Client) desktopFingerprint(a *auth.Auth) map[string]any {
+	return c.eventFingerprint(a, "")
 }
 
 // ReportDesktopEvent 以桌面客户端指纹向 copilot.tencent.com/v2/report 批量上报事件。
@@ -92,7 +147,7 @@ func (c *Client) ReportDesktopEvent(a *auth.Auth, events ...DesktopEvent) error 
 	if len(events) == 0 {
 		return fmt.Errorf("desktop report: no events")
 	}
-	fp := desktopFingerprint(a)
+	fp := c.desktopFingerprint(a)
 	arr := make([]map[string]any, 0, len(events))
 	for _, ev := range events {
 		m := map[string]any{}
@@ -112,16 +167,8 @@ func (c *Client) ReportDesktopEvent(a *auth.Auth, events ...DesktopEvent) error 
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
-	req.Header.Set("Accept", "application/json, text/plain, */*")
+	c.frameworkHeaders(req, a, c.desktopUA(a))
 	req.Header.Set("Content-Type", "application/json;charset=UTF-8")
-	req.Header.Set("User-Agent", desktopUA)
-	req.Header.Set("X-Domain", c.desktopBase(a))
-	req.Header.Set("X-Product", "SaaS")
-	req.Header.Set("X-Request-ID", deriveID(a, "req")+fmt.Sprintf("%d", time.Now().UnixNano()%1e6))
-	if a.UID != "" {
-		req.Header.Set("X-User-Id", a.UID)
-	}
 	_, err = c.doJSON(req)
 	return err
 }
@@ -213,14 +260,7 @@ func (c *Client) SetAppearanceTheme(a *auth.Auth, resourceKey string) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
-	req.Header.Set("Accept", "application/json, text/plain, */*")
-	req.Header.Set("Content-Type", "application/json;charset=UTF-8")
-	req.Header.Set("User-Agent", desktopUA)
-	req.Header.Set("X-Product", "SaaS")
-	if a.UID != "" {
-		req.Header.Set("X-User-Id", a.UID)
-	}
+	c.frameworkHeaders(req, a, c.desktopUA(a))
 	_, err = c.doJSON(req)
 	return err
 }
@@ -280,8 +320,7 @@ func (c *Client) ReportWebEvent(a *auth.Auth, eventCode, pageURL, elementID, ele
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
-	req.Header.Set("Content-Type", "application/json")
+	c.frameworkHeaders(req, a, ua)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("x-client-platform", "web")
 	req.Header.Set("Origin", c.webBase(a))
@@ -383,6 +422,18 @@ func (c *Client) MarketExpertList(a *auth.Auth, expertType string) ([]MarketExpe
 	if expertType != "" {
 		body["expert_type"] = expertType
 	}
+	return c.marketExpertQuery(a, body)
+}
+
+// MarketExpertSearch 按关键词搜索专家市场（同名/近名活动专家：活动任务
+// 「体验『XX』」的下发形态是隐藏条目，不在 reco_rank 推荐列表里，只有
+// keyword 搜索口径能查到；2026-11-13 无畏契约拼豆专家 ex_xQHHD1u5Jkua 实测）。
+func (c *Client) MarketExpertSearch(a *auth.Auth, keyword string) ([]MarketExpert, error) {
+	return c.marketExpertQuery(a, map[string]any{"page": 1, "page_size": 10, "keyword": keyword})
+}
+
+// marketExpertQuery 专家市场列表/搜索的公共请求体（端点与响应形状相同）。
+func (c *Client) marketExpertQuery(a *auth.Auth, body map[string]any) ([]MarketExpert, error) {
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -391,14 +442,7 @@ func (c *Client) MarketExpertList(a *auth.Auth, expertType string) ([]MarketExpe
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", desktopUA)
-	req.Header.Set("X-Domain", c.chatBase(a))
-	req.Header.Set("X-Product", "SaaS")
-	if a.UID != "" {
-		req.Header.Set("X-User-Id", a.UID)
-	}
+	c.frameworkHeaders(req, a, c.desktopUA(a))
 	var out struct {
 		Experts []MarketExpert `json:"experts"`
 	}
@@ -438,21 +482,9 @@ func (c *Client) DesktopChatWithExpert(a *auth.Auth, expertID string) (conversat
 		return "", "", err
 	}
 	h := req.Header
-	h.Set("Authorization", "Bearer "+a.AccessTokenValue())
-	h.Set("Content-Type", "application/json")
+	c.ChatHeaders(req, a, "", ChatMeta{ConversationID: conversationID, ConversationRequestID: NewRequestID(), MessageID: NewRequestID()})
 	h.Set("Accept", "text/event-stream")
-	h.Set("User-Agent", desktopUA)
-	h.Set("X-Domain", c.chatBase(a))
-	h.Set("X-Product", "SaaS")
-	h.Set("X-User-Id", a.UID)
 	h.Set("X-Conversation-ID", conversationID)
-	h.Set("X-Request-ID", fmt.Sprintf("%d", time.Now().UnixNano()))
-	h.Set("X-Agent-Intent", "craft")
-	h.Set("X-Agent-Type", "main")
-	h.Set("X-IDE-Name", "WorkBuddy")
-	h.Set("X-IDE-Type", "WorkBuddy")
-	h.Set("X-IDE-Version", "5.5.6")
-	h.Set("x-codebuddy-request", "1")
 	if expertID != "" {
 		h.Set("X-Expert-Id", expertID)
 	}
@@ -462,7 +494,7 @@ func (c *Client) DesktopChatWithExpert(a *auth.Auth, expertID string) (conversat
 			fmt.Printf("[dbg] %s: %s\n", k, req.Header.Get(k))
 		}
 	}
-	resp, err := c.HTTP.Do(req)
+	resp, err := doDecoded(c.HTTP, req)
 	if err != nil {
 		return "", "", err
 	}

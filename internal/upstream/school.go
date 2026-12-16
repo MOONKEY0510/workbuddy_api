@@ -35,6 +35,7 @@ func (c *Client) schoolJSON(a *auth.Auth, method, path string, body map[string]a
 	req.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept-Encoding", "gzip, compress, deflate, br")
 	if a.UID != "" {
 		req.Header.Set("X-User-Id", a.UID)
 	}
@@ -107,6 +108,7 @@ func (c *Client) ReportMPEvent(a *auth.Auth, events ...map[string]any) error {
 	req.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept-Encoding", "gzip, compress, deflate, br")
 	if a.UID != "" {
 		req.Header.Set("X-User-Id", a.UID)
 	}
