@@ -259,8 +259,8 @@ func DiagnoseToolRecords(body []byte) string {
 	if len(body) == 0 || json.Unmarshal(body, &obj) != nil {
 		return "unparsable body"
 	}
-	callSeen := map[string]int{}   // id → 出现次数
-	pending := map[string]int{}    // 已见调用、尚未见结果的 id 计数
+	callSeen := map[string]int{} // id → 出现次数
+	pending := map[string]int{}  // 已见调用、尚未见结果的 id 计数
 	calls, results, badArgs, orphan := 0, 0, 0, 0
 	for _, m := range obj.Messages {
 		switch m["role"] {

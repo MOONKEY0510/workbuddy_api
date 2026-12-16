@@ -561,8 +561,8 @@ func StreamHint(w http.ResponseWriter, r io.Reader, hintFn func(string) string) 
 
 	br := bufio.NewReaderSize(r, 64*1024)
 	validFrames := 0
-	sawDone := false        // 上游显式发过 data: [DONE]
-	sawFinalUsage := false  // 上游给过带 completion/total 的 usage 帧（= 流式正常收尾信号）
+	sawDone := false       // 上游显式发过 data: [DONE]
+	sawFinalUsage := false // 上游给过带 completion/total 的 usage 帧（= 流式正常收尾信号）
 readLoop:
 	for {
 		line, err := br.ReadString('\n')
