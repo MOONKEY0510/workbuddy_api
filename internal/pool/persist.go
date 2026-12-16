@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
@@ -126,6 +127,11 @@ func (p *Pool) load() {
 	if json.Unmarshal(raw, &sf) != nil {
 		return
 	}
+	p.groups = make([]Group, 0, len(sf.Groups))
+	for _, group := range sf.Groups {
+		group.BlockedModels = normalizePatterns(group.BlockedModels)
+		p.groups = append(p.groups, group)
+	}
 	p.applyAccountsLocked(sf.Accounts)
 }
 
@@ -146,6 +152,10 @@ func (p *Pool) applyAccountsLocked(accounts map[string]stateAccount) {
 			creditsTotal:     s.CreditsTotal,
 			creditsExpiring:  s.CreditsExpiring,
 			disabled:         s.Disabled,
+			paused:           s.Paused,
+			priority:         s.Priority,
+			groups:           slices.Clone(s.Groups),
+			blockedModels:    slices.Clone(s.BlockedModels),
 			reason:           s.Reason,
 			until:            s.Until,
 			coolKind:         s.CoolKind,
@@ -208,6 +218,10 @@ func (p *Pool) adoptSnapshot(s snapshot) {
 }
 func (p *Pool) applySnapshotLocked(s snapshot) {
 	p.byUID = map[string]*entry{}
+	p.groups = make([]Group, 0, len(s.Groups))
+	for _, group := range s.Groups {
+		p.groups = append(p.groups, cloneGroup(group))
+	}
 	p.applyAccountsLocked(s.Accounts)
 }
 func (p *Pool) saveLocked() {
@@ -263,12 +277,19 @@ func (p *Pool) notePersistFail(err error) {
 // stateOverviewLocked 收集当前内存状态为 stateFile（供落盘 + 快照镜像复用）。调用方必须已持 p.mu。
 func (p *Pool) stateOverviewLocked() stateFile {
 	now := time.Now()
-	sf := stateFile{Accounts: map[string]stateAccount{}}
+	sf := stateFile{Accounts: map[string]stateAccount{}, Groups: make([]Group, 0, len(p.groups))}
+	for _, group := range p.groups {
+		sf.Groups = append(sf.Groups, cloneGroup(group))
+	}
 	for uid, e := range p.byUID {
 		s := stateAccount{
 			Credits:          e.credits,
 			CreditsTotal:     e.creditsTotal,
 			Disabled:         e.disabled,
+			Paused:           e.paused,
+			Priority:         e.priority,
+			Groups:           slices.Clone(e.groups),
+			BlockedModels:    slices.Clone(e.blockedModels),
 			Reason:           e.reason,
 			Until:            e.until,
 			CoolKind:         e.coolKind,

@@ -85,14 +85,18 @@ type Status struct {
 	RateLimitedModels []RateLimitedModel `json:"rate_limited_models,omitempty"`
 	// Realm 账号域（cn/global，auth.Realm() 计算值；含 global.enabled 开关闸）。
 	// 供面板/状态接口按域分组展示。
-	Realm           string     `json:"realm,omitempty"`
-	Disabled        bool       `json:"disabled"`
-	DisabledReason  string     `json:"disabled_reason,omitempty"` // 仅 disabled 账号：禁用原因（运维可见）
-	SuccessCount    int64      `json:"success_count,omitempty"`
-	ErrTotal        int64      `json:"err_total,omitempty"`
-	LastSuccessTime time.Time  `json:"last_success,omitempty"`
-	LastErrTime     time.Time  `json:"last_err,omitempty"`
-	TokenUsage      TokenUsage `json:"token_usage,omitempty"`
+	Realm           string         `json:"realm,omitempty"`
+	Disabled        bool           `json:"disabled"`
+	DisabledReason  string         `json:"disabled_reason,omitempty"` // 仅 disabled 账号：禁用原因（运维可见）
+	Paused          bool           `json:"paused,omitempty"`
+	Priority        int            `json:"priority"`
+	Groups          []string       `json:"groups,omitempty"`
+	BlockedModels   []BlockedModel `json:"blocked_models,omitempty"`
+	SuccessCount    int64          `json:"success_count,omitempty"`
+	ErrTotal        int64          `json:"err_total,omitempty"`
+	LastSuccessTime time.Time      `json:"last_success,omitempty"`
+	LastErrTime     time.Time      `json:"last_err,omitempty"`
+	TokenUsage      TokenUsage     `json:"token_usage,omitempty"`
 	// ModelCosts 每模型实测成本台账（P1-anti-monopoly 可观测性）：运维据此自查
 	//「为什么总选它」——tier 0（免费）垄断 / tier 2 单价排序一眼可见。
 	// 仅 modelCostTTL 内的有效观测，每模型一行（cost_per_1k + last_seen +
@@ -183,6 +187,10 @@ type entry struct {
 	coolKind        CoolKind
 	until           time.Time // 冷却截止（即时冷却：CoolSoft 429 / CoolHard 余额耗尽）
 	disabled        bool
+	paused          bool
+	priority        int
+	groups          []string
+	blockedModels   []BlockedModel
 	reason          string
 	lastUsed        time.Time // 最近被选中时刻（防并发撞号）
 	// usedSeq 单调递增的选中序号：每次被 pick 选中时取 p.pickSeq 自增值。
@@ -254,7 +262,7 @@ func (e *entry) modelCostOf(model string, now time.Time) (modelCostEntry, bool) 
 // 连败降权与冷却/熔断同入本判定（取更长者不叠加：三个截止是并列的或门，
 // 只要任一未到期即不可选，天然「并存取更远者」——不需要显式比较长短）。
 func (e *entry) healthy(now time.Time) bool {
-	if e.disabled {
+	if e.disabled || e.paused {
 		return false
 	}
 	if !e.until.IsZero() && now.Before(e.until) {
@@ -276,7 +284,7 @@ func (e *entry) healthy(now time.Time) bool {
 // 调用方负责 now 与冷却有效性的判断（本方法只看形态，不看冷却是否已过期）。
 func (e *entry) modelExempt() bool {
 	return len(e.modelCooldowns) > 0 &&
-		!e.disabled && e.breakerUntil.IsZero()
+		!e.disabled && !e.paused && e.breakerUntil.IsZero()
 }
 
 // modelCooled 报告账号对指定 model 是否正处 6004 模型级冷却（该模型的独立冷却未过期）。
@@ -389,13 +397,17 @@ func (e *entry) fallbackKind(now time.Time) string {
 
 // stateAccount 单个账号的持久化状态（JSON tag 全小写下划线，向后兼容：缺字段零值）。
 type stateAccount struct {
-	Credits      int64     `json:"credits"`
-	CreditsTotal int64     `json:"credits_total,omitempty"`
-	Disabled     bool      `json:"disabled"`
-	Reason       string    `json:"reason,omitempty"`
-	Until        time.Time `json:"until,omitempty"`
-	CoolKind     CoolKind  `json:"cool_kind"`
-	SuccessCount int64     `json:"success_count,omitempty"`
+	Credits       int64          `json:"credits"`
+	CreditsTotal  int64          `json:"credits_total,omitempty"`
+	Disabled      bool           `json:"disabled"`
+	Paused        bool           `json:"paused,omitempty"`
+	Priority      int            `json:"priority,omitempty"`
+	Groups        []string       `json:"groups,omitempty"`
+	BlockedModels []BlockedModel `json:"blocked_models,omitempty"`
+	Reason        string         `json:"reason,omitempty"`
+	Until         time.Time      `json:"until,omitempty"`
+	CoolKind      CoolKind       `json:"cool_kind"`
+	SuccessCount  int64          `json:"success_count,omitempty"`
 	// err_total 累计错误计数。旧版 err_count（连续错误）仍可读：加载时映射到 err_total，
 	// 仅作一次性迁移，不再回写 err_count。
 	ErrTotal    int64      `json:"err_total,omitempty"`
@@ -458,6 +470,7 @@ type stateModelCost struct {
 // stateFile 持久化格式。
 type stateFile struct {
 	Accounts map[string]stateAccount `json:"accounts"`
+	Groups   []Group                 `json:"groups,omitempty"`
 }
 
 // flushInterval 后台落盘周期。

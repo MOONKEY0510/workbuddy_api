@@ -4,6 +4,7 @@ package pool
 
 import (
 	"log"
+	"slices"
 	"sort"
 	"time"
 
@@ -310,7 +311,7 @@ func (p *Pool) AvailableUIDs() []string {
 		}
 		uids = append(uids, uid)
 	}
-	sort.Strings(uids)
+	p.sortUIDsByPriorityLocked(uids)
 	return uids
 }
 
@@ -326,12 +327,15 @@ func (p *Pool) AvailableUIDsForModel(model string) []string {
 		if !e.healthyForModel(now, model) {
 			continue
 		}
+		if p.modelBlockedLocked(e, model) {
+			continue
+		}
 		if p.inFlightFull(e) {
 			continue
 		}
 		uids = append(uids, uid)
 	}
-	sort.Strings(uids)
+	p.sortUIDsByPriorityLocked(uids)
 	return uids
 }
 
@@ -348,6 +352,9 @@ func (p *Pool) PickByUIDForModel(uid, model string) *auth.Auth {
 	}
 	now := time.Now()
 	if !e.healthyForModel(now, model) {
+		return nil
+	}
+	if p.modelBlockedLocked(e, model) {
 		return nil
 	}
 	if p.inFlightFull(e) {
@@ -480,6 +487,10 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		Cooling:           now.Before(e.until) || now.Before(e.breakerUntil),
 		Reason:            e.reason,
 		Disabled:          e.disabled,
+		Paused:            e.paused,
+		Priority:          e.priority,
+		Groups:            slices.Clone(e.groups),
+		BlockedModels:     slices.Clone(e.blockedModels),
 		SuccessCount:      e.successCount,
 		ErrTotal:          e.errTotal,
 		TokenUsage:        e.tokenUsage,
@@ -497,6 +508,9 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 	if st.Disabled {
 		// 禁用账号透出禁用原因（运维看不到为什么死）。
 		st.DisabledReason = e.reason
+	}
+	if st.Paused {
+		st.Reason = "已暂停选号"
 	}
 	if st.Cooling {
 		// 冷却剩余秒数（向上取整，避免 0 显示为已到期）。

@@ -1,10 +1,7 @@
 // 分池选号域：按 realm（cn/global）过滤选号与可用集合。realm=="" 退化为现状。
 package pool
 
-import (
-	"sort"
-	"time"
-)
+import "time"
 
 // AvailableUIDsForRealm 同 AvailableUIDs，但仅返回 Realm()==realm 的账号。
 // realm=="" 退化为 AvailableUIDs（现状语义）。
@@ -25,7 +22,7 @@ func (p *Pool) AvailableUIDsForRealm(realm string) []string {
 		}
 		uids = append(uids, uid)
 	}
-	sort.Strings(uids)
+	p.sortUIDsByPriorityLocked(uids)
 	return uids
 }
 
@@ -43,11 +40,14 @@ func (p *Pool) AvailableUIDsForModelRealm(model, realm string) []string {
 		if !e.healthyForModel(now, model) {
 			continue
 		}
+		if p.modelBlockedLocked(e, model) {
+			continue
+		}
 		if p.inFlightFull(e) {
 			continue
 		}
 		uids = append(uids, uid)
 	}
-	sort.Strings(uids)
+	p.sortUIDsByPriorityLocked(uids)
 	return uids
 }
