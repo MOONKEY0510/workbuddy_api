@@ -57,6 +57,8 @@ SPEC.md
 
 # 本地验证工具（判据逆向过程脚本，结论沉淀于 data/desktop-task-protocol.md）
 /cmd/desktopverify*/
+# 面板预览与验证脚本（截图 / 性能度量 / 行为回归，本地留存，不进版本库）
+/.codex-preview/
 
 # 博客素材（图片与生成脚本，本地留存，不进版本库）
 /blog-assets/
