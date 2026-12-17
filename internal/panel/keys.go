@@ -72,7 +72,7 @@ func (p *Panel) keysList(w http.ResponseWriter, r *http.Request) {
 	if p.cfg.Pool != nil {
 		groups = p.cfg.Pool.Groups()
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	writeJSONCached(w, r, map[string]any{
 		"keys":          keyViews(p.cfg.Keys.List()),
 		"auth_required": authRequired,
 		"groups":        groups,

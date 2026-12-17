@@ -2,7 +2,7 @@
   <img src="https://raw.githubusercontent.com/DGZSbot/ai-icon/refs/heads/main/WorkBuddy.png" alt="WorkBuddy2API" width="120">
 </p>
 
-<h1 align="center">WorkBuddy2API Panel <sub><code>1.12.14-zhima</code></sub></h1>
+<h1 align="center">WorkBuddy2API Panel <sub><code>1.13.0-zhima</code></sub></h1>
 
 <p align="center">
   <b>把腾讯 CodeBuddy 账号变成 OpenAI 兼容 API 的多账号网关 · 附 Web 管理面板</b><br>
@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-1.12.14--zhima-2f81f7?style=flat-square">
+  <img alt="Version" src="https://img.shields.io/badge/version-1.13.0--zhima-2f81f7?style=flat-square">
   <img alt="Go" src="https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white&style=flat-square">
   <img alt="API" src="https://img.shields.io/badge/API-OpenAI_Compatible-412991?style=flat-square">
   <img alt="Protocols" src="https://img.shields.io/badge/Protocols-OpenAI%20%7C%20Anthropic%20%7C%20Responses%20%7C%20Gemini-6E4AFF?style=flat-square">
@@ -26,7 +26,11 @@
 
 ## 新版控制台
 
-账号首页已重做为「积分总览 + 状态分布 + 账号列表」：支持按昵称或 UID 搜索、按状态筛选，手机和窄窗口自动改为卡片。侧栏可在桌面折叠，移动端改为抽屉。登录页、深浅色配色、图标和空状态插图也已更新。界面随 Go 二进制发布，无需单独部署前端。[界面说明与预览](docs/ui.md)。
+账号首页为「积分总览 + 状态分布 + 账号列表」：支持按昵称或 UID 搜索、按状态筛选、点击表头排序，手机和窄窗口自动改为卡片。侧栏可在桌面折叠，移动端改为抽屉。`Ctrl/⌘+K` 唤起命令面板（跳视图、搜账号、触发操作）。
+
+视觉语言为简约清晰：中性灰阶做底，强调色只用于「可交互 / 当前选中」；卡片靠 1px 描边分层，阴影只留给浮层。侧栏与登录页跟随主题，不再使用渐变与插画做装饰。
+
+性能上，静态资源按 `Accept-Encoding` 返回预压缩体（brotli / gzip）并带 ETag；轮询接口带条件请求，数据没变的周期只传一个空响应、也不触发重绘；账号池按 uid 增量更新行节点；切走视图时取消在途请求。界面随 Go 二进制发布，无需单独部署前端。[界面说明](docs/ui.md)。
 
 ## 模型路由
 
@@ -293,7 +297,7 @@ curl -s http://localhost:7863/v1/chat/completions \
 | **主按钮悬停「变白」** | `index.html`：通用 `button:hover` 的纯色背景特异性 (0,2,1) 高于 `button.primary` (0,1,1)，悬停时渐变被换成 `surface-3`（浅色主题近白）→ 白底白字；`button.primary:hover` 显式写回 `background: var(--grad)` |
 | **弹窗底部圆角尖角** | `index.html`：`.dlg` 缺 `overflow: hidden`，footer 的 `surface-2` 背景方角从圆角外露出（弹窗底部两角「尖角」）；补裁剪，内部滚动仍由 `.body` 自身承担 |
 | **到期分布轨道被钳成 92px** | `index.html`：全局 `.bar`（账号池积分条）带 `max-width: 92px; margin-top: 6px`，同名类漏进 `.pkx-row .bar`（与 v1.9.0 `.us-wrapbar` 同一坑）；显式 `max-width: none; margin: 0` 抵消 |
-| **升级后浏览器沿用旧前端** | `internal/panel/index.go`：`index.html` / `app.js` 是 go:embed 静态资源（无 ETag / Last-Modified 可校验），加 `Cache-Control: no-store`——否则升级二进制后浏览器可能继续用旧缓存，表现为「新功能不出现」需手动强刷 |
+| **升级后浏览器沿用旧前端** | `internal/panel/index.go`：`index.html` / `app.js` 是 go:embed 静态资源，1.13.0 起带强 ETag + `Cache-Control: no-cache`（允许缓存但每次回源校验）——内容随二进制变化，ETag 必然变化，浏览器不会沿用旧缓存，且未变化时回 304 省流量。此前用 `no-store`：那时没有 ETag 可校验，只能靠"不缓存"避免用旧前端 |
 | **连败降权「自己解不了封」** | 三处根因：① `internal/server/handler.go` 传输层失败分支无条件 `NoteFailures`——客户端（Codex / CC-Switch 代理）中途断开时 ctx 已取消，那是"客户端走了"不是账号失败，却每次给被选中的账号记一笔连败，几次之后整池账号逐个被降权；现按 `r.Context().Err()` 先行分流为 `client_abort`（不喂连败、不换号）。② 上游 11148 这类**请求内容**级错误过去落 `ErrClient` → 同样喂连败（一条坏会话把整池拖下水）；现单列 `ErrToolMismatch` 零惩罚。③ 面板「解冻」对降权号同样可见（`frozen = disabled \|\| cool>0`），但 `Pool.Revive` 不清 `consecutiveFails/degradeUntil`，点完按钮账号仍被挡在池外——现一并清除（`internal/pool/state.go`） |
 | **Codex 撞 11148 顶死整条会话** | 上游 400 `code=11148`（tool calls and tool results do not match，提示「请新建任务，直接重试无效」）。kimi / deepseek 都命中，说明是**形态问题不是模型问题**，因此按「出站工具记录必须是规范形态」做通用加固（`internal/upstream/tool_pairing.go` / `internal/convert/responses.go`）：① 批内 id 去重、结果按**调用顺序**落位（并行调用按完成顺序回填 = 判配对断裂）、早到/重复/孤儿结果剔除、插在结果之间的消息后移；② **请求级 call id 唯一**——重复 id（长会话里模型按轮复用 `call_0`/`call_1` 这类序号 id）改写为唯一值，调用与其结果**同步改写**（上游按 id 匹配调用/结果，重复即判"对不上"）；③ **残缺 arguments 的调用两侧剔除**：流被掐断留下的半截参数（`{"cmd":"ls`）过去会被下发，客户端持久化后每次重放、上游永远判「内容已损坏」——现在 Responses 编码器在 `output_item.done` 前做 JSON 校验，残缺调用**不下发**（客户端侧该 item 永不完成、不进历史），出站规范化也把这类记录整体剔除；④ `custom_tool_call(_output)` 等无 Chat 等价物的 item **两侧一起丢弃**（只丢一侧就会留半截配对）；⑤ 新增 `ErrToolMismatch` 分类（`client.go` / `hint.go`，认 code 11148 与中英文案），handler 首遇时**剥离工具历史自愈重试一次**（`StripToolTraffic`，同一账号、不罚号），仍失败则 400 透传原文 + `gateway_hint`（新建会话指向）、不轮换账号；⑥ 命中 11148 时打印出站**工具记录形状**（`upstream.DiagnoseToolRecords`：`calls/results/dup_ids/bad_args/unpaired_calls/orphan_results`），把上游那句笼统的"对不上"落成可核对的数字 |
 | **「调用记录」大量无详情失败行** | 流式结局过去只看"有没有拿到 usage"：上游 200 后断流、客户端中途断开、上游漏发 usage 三种结局全落成"分类未知 / HTTP 状态 —"的空失败行（Codex 场景实测大量出现，真失败反被淹没）。现由 `internal/server/logging.go` 的 `chatStatsReader` 采集流内证据（`[DONE]` / error 帧 code+message / 内容增量），handler 按优先级归因：流内 error 帧 → 按上游 code 分类（6004 / 11148 等与 400 错误体同源口径）· 客户端断开 → `client_abort`（499，面板「只看失败」不再计入）· 空流 → `upstream_parse` · 断流 → `upstream_truncated`；正常收尾（含上游漏发 usage）一律记成功 |

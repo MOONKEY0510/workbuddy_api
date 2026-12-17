@@ -11,7 +11,7 @@ func (p *Panel) groupsList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotImplemented, "account pool not available")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"groups": p.cfg.Pool.Groups()})
+	writeJSONCached(w, r, map[string]any{"groups": p.cfg.Pool.Groups()})
 }
 
 func (p *Panel) groupCreate(w http.ResponseWriter, r *http.Request) {

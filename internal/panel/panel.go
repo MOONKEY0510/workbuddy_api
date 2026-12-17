@@ -11,6 +11,8 @@
 package panel
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -249,7 +251,8 @@ func (p *Panel) overview(w http.ResponseWriter, r *http.Request) {
 	if p.cfg.StickyCount != nil {
 		sticky = p.cfg.StickyCount()
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	// uptime_sec 每秒变化：算 ETag 时忽略它，否则轮询永远命中不了 304。
+	writeJSONCachedVolatile(w, r, map[string]any{
 		"version":         p.cfg.Version,
 		"uptime_sec":      int(time.Since(p.started).Seconds()),
 		"auth_required":   p.apiKey() != "",
@@ -263,12 +266,12 @@ func (p *Panel) overview(w http.ResponseWriter, r *http.Request) {
 		"in_flight_full":  inFlightFull,
 		"accounts":        p.cfg.Pool.List(),
 		"groups":          p.cfg.Pool.Groups(),
-	})
+	}, "uptime_sec")
 }
 
 // logsHandler 返回日志环形缓冲快照（时间升序，含频道标记 chat/task/sys）。
 func (p *Panel) logsHandler(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"entries": p.logs.Snapshot()})
+	writeJSONCached(w, r, map[string]any{"entries": p.logs.Snapshot()})
 }
 
 // models 实时查询上游模型列表与 reasoning 实际档位（直连上游，不读路由层 1h 缓存）：
@@ -616,7 +619,7 @@ func (p *Panel) callsHandler(w http.ResponseWriter, r *http.Request) {
 	if p.cfg.Calls != nil {
 		entries = p.cfg.Calls.List()
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	writeJSONCached(w, r, map[string]any{
 		"entries": entries,
 		"cap":     p.cfg.Calls.Cap(),
 	})
@@ -689,6 +692,77 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = w.Write(raw)
+}
+
+// writeJSONCached 同 writeJSON，但带弱 ETag + 条件请求：客户端带 If-None-Match
+// 且内容未变时回 304（空 body），轮询接口（overview / logs / calls / keys / 任务
+// 队列）绝大多数周期里数据都没变，省掉整包序列化与传输。
+//
+// ETag 取内容的 SHA-256 前 16 字节：每次都要算哈希，但比整包 JSON 传输便宜得多
+// （哈希 ~200KB/s 级，序列化 + 写出 + 浏览器解析同量级数据更慢）。
+// 弱校验器（W/）是因为内容逐字节相同才命中，语义上仍可按"等价"处理。
+func writeJSONCached(w http.ResponseWriter, r *http.Request, v any) {
+	raw, _ := json.Marshal(v)
+	writeJSONCachedEtag(w, r, raw, nil)
+}
+
+// writeJSONCachedVolatile 同 writeJSONCached，忽略 volatile 里的顶层字段算 ETag。
+func writeJSONCachedVolatile(w http.ResponseWriter, r *http.Request, v any, volatile ...string) {
+	raw, _ := json.Marshal(v)
+	writeJSONCachedEtag(w, r, raw, volatile)
+}
+
+// writeJSONCachedEtag 同 writeJSONCached，但可指定"计算 ETag 时要忽略的顶层字段"。
+//
+// 为什么需要：overview 里的 uptime_sec 每秒都在变，按整包算 ETag 的话，5s 一次的
+// 轮询永远命中不了 304（实测每周期都是 200 + 整包）。这些字段只是展示用的
+// "已运行 N 分钟"，不影响任何业务判断，忽略它们才能让"账号状态没变"真正变成空响应。
+// 响应体仍然带最新值：304 时前端复用上次的业务数据，展示字段按本地时钟补。
+func writeJSONCachedEtag(w http.ResponseWriter, r *http.Request, raw []byte, volatile []string) {
+	etagSrc := raw
+	if len(volatile) > 0 {
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &m); err == nil {
+			for _, k := range volatile {
+				delete(m, k)
+			}
+			if b, err := json.Marshal(m); err == nil {
+				etagSrc = b
+			}
+		}
+	}
+	sum := sha256.Sum256(etagSrc)
+	etag := `W/"` + hex.EncodeToString(sum[:16]) + `"`
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Content-Type", "application/json")
+	// no-cache：允许缓存但每次必须回源校验（配合 ETag 命中 304），既省流量又不会
+	// 像 no-store 那样丢掉校验机会。API 数据随状态变化，不适合 max-age 盲缓存。
+	w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+	if inm := r.Header.Get("If-None-Match"); inm != "" && etagMatches(inm, etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+}
+
+// etagMatches 判断 If-None-Match 头是否命中当前 ETag（支持逗号分隔多值与 *）。
+func etagMatches(inm, etag string) bool {
+	inm = strings.TrimSpace(inm)
+	if inm == "*" {
+		return true
+	}
+	for _, cand := range strings.Split(inm, ",") {
+		cand = strings.TrimSpace(cand)
+		if cand == "" {
+			continue
+		}
+		// 弱校验器比较忽略 W/ 前缀。
+		if strings.TrimPrefix(cand, "W/") == strings.TrimPrefix(etag, "W/") {
+			return true
+		}
+	}
+	return false
 }
 
 func writeErr(w http.ResponseWriter, status int, msg string) {

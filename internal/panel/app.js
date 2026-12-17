@@ -33,16 +33,88 @@ $('btnTheme').onclick = () => {
 applyTheme();
 
 /* ── 请求 ─────────────────────────────────────────────────────────── */
+/* 性能约定（v1.13）：
+ *   - GET 请求带 If-None-Match，服务端内容未变回 304 时直接返回上次的数据对象
+ *     （etagCache），省掉整包 JSON 的解析与后续重绘；
+ *   - 同一 path 的并发 GET 去重（inFlight）：切视图/手点刷新与轮询撞在一起时
+ *     只发一次请求；
+ *   - key 化请求可取消（opts.key + cancelKey）：切走视图后旧响应不再写 DOM，
+ *     也不会让新视图的请求排队在旧请求后面。
+ * 写操作（POST）不缓存、不去重。 */
+const etagCache = new Map();   // path → { etag, data }
+const inFlight = new Map();    // path → Promise
+const inflightCtrls = new Map(); // key → AbortController
+
+// 请求被主动取消（切走视图）时抛出；调用方据此静默返回，不弹错误提示。
+function isAbort(e) { return !!e && (e.name === 'AbortError' || e.aborted === true); }
+
 async function api(path, opts = {}) {
+  const method = (opts.method || 'GET').toUpperCase();
+  const isGet = method === 'GET';
+  // 带 key 的请求先取消上一条同 key 请求，并把它从去重表里摘掉——否则新请求
+  // 会复用那条已被 abort 的 Promise，表现为"刷新后一直转圈 / 拿到旧数据"。
+  let ctrl = null;
+  // 旧环境 / 测试桩里没有 AbortController：退化为"不取消"，其余优化照常生效。
+  if (opts.key && typeof AbortController === 'function') {
+    const prev = inflightCtrls.get(opts.key);
+    if (prev) {
+      if (inFlight.get(path) === prev.promise) inFlight.delete(path);
+      inflightCtrls.delete(opts.key);
+      try { prev.ctrl.abort(); } catch (_) { /* 忽略 */ }
+    }
+    ctrl = new AbortController();
+  }
+  // 并发 GET 去重：轮询与手动刷新撞在一起时只发一次。
+  if (isGet && inFlight.has(path)) return inFlight.get(path);
+  const run = (async () => {
   const h = Object.assign({}, opts.headers || {});
   const k = localStorage.getItem(LS_KEY);
   if (k && !h.Authorization) h.Authorization = 'Bearer ' + k;
   if (opts.body) h['Content-Type'] = 'application/json';
-  const r = await fetch('/panel/api/' + path, Object.assign({}, opts, { headers: h }));
+  const cached = isGet ? etagCache.get(path) : null;
+  if (cached) h['If-None-Match'] = cached.etag;
+  const init = Object.assign({}, opts, { headers: h });
+  if (ctrl) init.signal = ctrl.signal;
+  let r;
+  try {
+    r = await fetch('/panel/api/' + path, init);
+  } catch (e) {
+    if (ctrl && isAbort(e)) { e.aborted = true; }
+    throw e;
+  }
+  if (r.status === 304 && cached) {
+    // 内容未变：复用上次结果并打上 notModified 标记。调用方据此跳过整块重绘——
+    // 轮询周期里绝大多数请求都是 304，重绘既费 CPU 又会打断滚动/hover/输入焦点。
+    if (cached.data && typeof cached.data === 'object') {
+      try { Object.defineProperty(cached.data, '__notModified', { value: true, enumerable: false, configurable: true }); } catch (_) { /* 冻结对象：忽略 */ }
+    }
+    return cached.data;
+  }
   if (r.status === 401) { openKey(); throw new Error('密钥无效或未填写'); }
   const d = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+  if (isGet) {
+    const etag = r.headers.get('ETag');
+    if (etag) {
+      try { Object.defineProperty(d, '__notModified', { value: false, enumerable: false, configurable: true }); } catch (_) { /* 忽略 */ }
+      etagCache.set(path, { etag, data: d });
+    }
+    // 写操作会改数据：清掉 GET 缓存，否则下一次轮询会拿到 304 而不刷新。
+  } else {
+    etagCache.clear();
+  }
   return d;
+  })();
+  if (isGet) {
+    inFlight.set(path, run);
+    run.catch(() => {}).finally(() => { if (inFlight.get(path) === run) inFlight.delete(path); });
+  }
+  if (ctrl) inflightCtrls.set(opts.key, { ctrl, promise: run });
+  try { return await run; }
+  finally {
+    const cur = inflightCtrls.get(opts.key);
+    if (ctrl && cur && cur.ctrl === ctrl) inflightCtrls.delete(opts.key);
+  }
 }
 function toast(msg, cls) {
   const el = document.createElement('div');
@@ -263,6 +335,11 @@ document.addEventListener('keydown', e => {
 narrowNav.addEventListener('change', () => setDrawer(false));
 setDrawer(false);
 function go(v) {
+  if (v !== view) {
+    // 切走视图：取消该视图尚未返回的请求，避免旧响应回来写进已隐藏的 DOM
+    // （写 DOM 本身是浪费，更糟的是切回来时会看到过期内容）。
+    cancelViewRequests(view);
+  }
   view = v;
   setDrawer(false);
   document.querySelectorAll('.view').forEach(s => s.hidden = s.id !== 'view-' + v);
@@ -284,6 +361,18 @@ function go(v) {
   if (v === 'packages') loadPackages();
   if (v === 'taskscenter') reattachQueueView();
   if (v === 'keys') { loadGroups(); loadKeys(); }
+}
+
+// cancelViewRequests 中止指定视图的在途请求（每个视图的数据请求统一用 'view:<name>' 作 key）。
+function cancelViewRequests(name) {
+  // 同一视图可能有多个并发请求（keys + groups、models + probes），key 以
+  // 'view:<name>' 开头的一律取消：切走视图后它们的结果已无人消费。
+  const prefix = 'view:' + name;
+  for (const [key, entry] of Array.from(inflightCtrls.entries())) {
+    if (key !== prefix && !key.startsWith(prefix + ':')) continue;
+    inflightCtrls.delete(key);
+    try { entry.ctrl.abort(); } catch (_) { /* 忽略 */ }
+  }
 }
 document.querySelectorAll('a[data-view]').forEach(a => a.onclick = e => {
   if (e.ctrlKey || e.metaKey || e.shiftKey) return;
@@ -334,7 +423,18 @@ function filterAccounts(state) {
   if (overviewData) renderAccounts(overviewData.accounts || []);
 }
 document.querySelectorAll('#view-accounts [data-state]').forEach(b => b.onclick = () => filterAccounts(b.dataset.state));
-$('accountSearch').oninput = () => filterAccounts(accountFilter);
+/* 搜索防抖 140ms：原先每敲一个字符就整表重排（账号多时逐字卡顿）。
+   手动清空/回车不等待。 */
+let searchTimer = null;
+$('accountSearch').oninput = () => {
+  if (searchTimer) clearTimeout(searchTimer);
+  const q = $('accountSearch').value.trim();
+  if (!q) { searchTimer = null; filterAccounts(accountFilter); return; } // 清空立即生效
+  searchTimer = setTimeout(() => { searchTimer = null; filterAccounts(accountFilter); }, 140);
+};
+$('accountSearch').addEventListener('keydown', ev => {
+  if (ev.key === 'Enter' && searchTimer) { clearTimeout(searchTimer); searchTimer = null; filterAccounts(accountFilter); }
+});
 $('accGroupFilter').onchange = () => filterAccounts(accountFilter);
 $('accSelectAll').onchange = () => {
   const checked = $('accSelectAll').checked;
@@ -368,11 +468,13 @@ function renderAccounts(all) {
   const query = $('accountSearch').value.trim().toLowerCase();
   const now = Date.now();
   const list = all.map(s => ({ s, ...accountTimers(s, now) }))
-    .filter(({ s, state }) => matchesAccount(s, state, accountFilter, query));
+    .filter(({ s, state }) => matchesAccount(s, state, accountFilter, query))
+    .sort(accountSortCmp);
   $('accCount').textContent = list.length === all.length ? String(all.length) : list.length + ' / ' + all.length;
   $('poolEmpty').hidden = list.length > 0;
   if (!list.length) {
-    tb.innerHTML = '';
+    tb.replaceChildren();
+    accRowCache.clear();
     const filtered = !!query || accountFilter !== 'all';
     $('emptyTitle').textContent = filtered ? '没有匹配的账号' : '还没有账号';
     $('emptyHint').textContent = filtered ? '试试其他昵称、UID 或账号状态。' : '登录 WorkBuddy 或导入本地文件，添加第一个账号。';
@@ -383,7 +485,98 @@ function renderAccounts(all) {
   }
   // 筛选前后同一账号的积分条尺度保持一致。
   const maxCred = Math.max(1, ...all.map(s => s.credits || 0));
-  tb.innerHTML = list.map(({ s, state, bl, dg, cool }) => {
+  const rows = list.map(({ s, state, bl, dg, cool }) => accountRowHTML(s, state, bl, dg, cool, maxCred));
+  // 增量更新（v1.13）：按 uid 复用 <tr>，只有内容真正变化的行才替换节点。
+  // 原先每 5s 整表 innerHTML 重建——账号多时既费 CPU，也会打断滚动位置、
+  // hover 态与正在输入的焦点。筛选/排序变化时顺序不同，走整表重建。
+  patchAccountRows(tb, rows);
+  syncAccountSelectionUI();
+}
+
+/* accRowCache uid → { html, tr }：上一轮渲染的行内容与节点。 */
+const accRowCache = new Map();
+
+/* 排序（v1.13）：点击表头切换 升序 → 降序 → 不排序。
+   状态排序按"需要处理"的顺序排前面（冷却/禁用优先），而非字母序。 */
+let accSort = { key: '', dir: 0 };
+const ACC_SORT_STATE = { good: 0, warn: 1, off: 2 };
+function accountSortValue({ s, state, cool }) {
+  switch (accSort.key) {
+    case 'nickname': return (s.nickname || s.uid || '').toLowerCase();
+    case 'state': return ACC_SORT_STATE[state] ?? 9;
+    case 'credits': return s.credits || 0;
+    case 'success': return s.success_count || 0;
+    case 'inflight': return s.in_flight || 0;
+    case 'tokens': return (s.token_usage && s.token_usage.total_tokens) || 0;
+    case 'last': return s.last_success ? Date.parse(s.last_success) || 0 : 0;
+    default: return 0;
+  }
+}
+function accountSortCmp(a, b) {
+  if (!accSort.key || !accSort.dir) return 0;
+  const va = accountSortValue(a), vb = accountSortValue(b);
+  let c;
+  if (typeof va === 'string') c = va.localeCompare(vb);
+  else c = va - vb;
+  if (c === 0) c = a.s.uid.localeCompare(b.s.uid); // 稳定次序：避免同值行每次轮询互换位置
+  return accSort.dir > 0 ? c : -c;
+}
+function syncSortHeaders() {
+  document.querySelectorAll('.pool-table thead th[data-sort]').forEach(th => {
+    const on = th.dataset.sort === accSort.key && accSort.dir !== 0;
+    th.classList.toggle('sorted', on);
+    th.setAttribute('aria-sort', on ? (accSort.dir > 0 ? 'ascending' : 'descending') : 'none');
+  });
+}
+document.querySelectorAll('.pool-table thead th[data-sort]').forEach(th => {
+  th.tabIndex = 0;
+  th.setAttribute('role', 'columnheader');
+  const toggle = () => {
+    const key = th.dataset.sort;
+    if (accSort.key !== key) accSort = { key, dir: 1 };
+    else if (accSort.dir === 1) accSort = { key, dir: -1 };
+    else accSort = { key: '', dir: 0 };
+    syncSortHeaders();
+    if (overviewData) renderAccounts(overviewData.accounts || []);
+  };
+  th.onclick = toggle;
+  th.onkeydown = ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggle(); } };
+});
+syncSortHeaders();
+
+/* patchAccountRows 把新行列表写进 tbody，尽量复用已有节点。
+   顺序一致且内容未变的行原样保留（DOM 引用稳定，事件/hover/焦点都不受影响）。 */
+function patchAccountRows(tb, rows) {
+  const existing = tb.children;
+  let sameOrder = existing.length === rows.length;
+  if (sameOrder) {
+    for (let i = 0; i < rows.length; i++) {
+      if (existing[i].dataset.uid !== rows[i].uid) { sameOrder = false; break; }
+    }
+  }
+  if (!sameOrder) {
+    // 顺序或数量变了（筛选、排序、增删账号）：直接整表重建，缓存随之更新。
+    tb.innerHTML = rows.map(r => r.html).join('');
+    accRowCache.clear();
+    for (let i = 0; i < rows.length; i++) accRowCache.set(rows[i].uid, { html: rows[i].html, tr: tb.children[i] });
+    return;
+  }
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i], tr = existing[i], hit = accRowCache.get(r.uid);
+    if (hit && hit.html === r.html) continue; // 内容未变：保留原节点
+    const tpl = document.createElement('tbody');
+    tpl.innerHTML = r.html;
+    const fresh = tpl.firstElementChild;
+    if (!fresh) continue;
+    // 勾选状态是用户状态而非数据：替换节点时保留当前勾选，避免轮询把勾选抹掉。
+    const cur = tr.querySelector('input[data-acc-select]');
+    if (cur && cur.checked) { const nc = fresh.querySelector('input[data-acc-select]'); if (nc) nc.checked = true; }
+    tr.replaceWith(fresh);
+    accRowCache.set(r.uid, { html: r.html, tr: fresh });
+  }
+}
+
+function accountRowHTML(s, state, bl, dg, cool, maxCred) {
     // 模型级限额台账（6004）：账号整体可用、只是这些模型被上游按模型维度限流——
     // 单独标出（含恢复时刻），避免误读成"整个号被停"；到期自动回到该模型的调度。
     const rlm = (s.rate_limited_models || []).filter(r => r.model);
@@ -441,7 +634,7 @@ function renderAccounts(all) {
     const latency = formatLatency(tu.last_latency_ms);
     const rate = formatRate(tu.last_tokens_per_second);
     const usageTitle = '最近一次：' + req + ' 次 / ' + totalTok + ' / 延迟 ' + latency + ' / ' + rate;
-    return '<tr class="' + cls + '" title="uid: ' + esc(s.uid) + '">' +
+    return { uid: s.uid, html: '<tr class="' + cls + '" data-uid="' + esc(s.uid) + '" title="uid: ' + esc(s.uid) + '">' +
       '<td class="mark"><input type="checkbox" data-acc-select value="' + esc(s.uid) + '"' + (accountSelected.has(s.uid) ? ' checked' : '') + ' aria-label="选择账号 ' + esc(nickname || s.uid) + '"></td>' +
       '<td class="who"><div class="account-name">' +
         '<span class="account-avatar" aria-hidden="true">' + esc(initial) + '</span>' +
@@ -467,14 +660,32 @@ function renderAccounts(all) {
         (frozen ? '<button class="xs primary" data-a="revive" data-u="' + esc(s.uid) + '">解冻</button>'
                 : '<button class="xs ghost" data-a="disable" data-u="' + esc(s.uid) + '">禁用</button>') +
         '<button class="xs ghost danger" data-a="remove" data-u="' + esc(s.uid) + '">移除</button>' +
-      '</td></tr>';
-  }).join('');
-  syncAccountSelectionUI();
+      '</td></tr>' };
 }
+
+/* uptimeText 顶栏"已运行 N 天 X 小时 Y 分钟"。 */
+function uptimeText(sec) {
+  const up = Math.max(0, Math.floor(Number(sec) || 0));
+  return '已运行 ' + (up >= 86400 ? Math.floor(up / 86400) + ' 天 ' : '') +
+    Math.floor(up % 86400 / 3600) + ' 小时 ' + Math.floor(up % 3600 / 60) + ' 分钟';
+}
+let overviewFetchedAt = 0;
 
 async function loadOverview(quiet) {
   try {
-    const d = await api('overview');
+    const d = await api('overview', { key: 'view:accounts' });
+    // 304（数据未变）时跳过整块重绘：账号池是轮询最频繁的视图，重建整表会打断
+    // 滚动位置、hover 与输入焦点。首次加载（overviewData 为空）照常渲染。
+    // uptime_sec 不参与 ETag（它每秒都变，算进去就永远命中不了 304），所以 304 时
+    // 补算一次"已运行"，避免顶栏时间冻结。
+    if (d.__notModified && overviewData) {
+      if (d.version === overviewData.version && Number.isFinite(d.uptime_sec)) {
+        $('subMeta').textContent = uptimeText(d.uptime_sec + Math.round((Date.now() - overviewFetchedAt) / 1000));
+      }
+      syncAccountSelectionUI();
+      return;
+    }
+    overviewFetchedAt = Date.now();
     overviewData = d;
     $('sTotal').textContent = d.total;
     $('sHealthy').textContent = d.healthy;
@@ -502,10 +713,9 @@ async function loadOverview(quiet) {
     p.className = 'pulse' + (d.healthy > 0 ? '' : ' warn');
     p.title = $('navState').textContent;
     $('accNote').textContent = d.in_flight_full ? d.in_flight_full + ' 个账号在途占满' : '';
-    const up = Math.floor(d.uptime_sec);
-    $('subMeta').textContent = '已运行 ' + (up >= 86400 ? Math.floor(up / 86400) + ' 天 ' : '') + Math.floor(up % 86400 / 3600) + ' 小时 ' + Math.floor(up % 3600 / 60) + ' 分钟';
+    $('subMeta').textContent = uptimeText(d.uptime_sec);
     renderAccounts(d.accounts || []);
-  } catch (e) { if (!quiet) toast(e.message, 'err'); }
+  } catch (e) { if (!quiet && !isAbort(e)) toast(e.message, 'err'); }
 }
 
 $('accBody').addEventListener('click', async ev => {
@@ -633,9 +843,9 @@ $('asSave').onclick = async () => {
 async function loadGroups() {
   if (!$('groupsGrid')) return;
   try {
-    const d = await api('groups');
+    const d = await api('groups', { key: 'view:keys:groups' });
     renderGroups(d.groups || []);
-  } catch (e) { toast(e.message, 'err'); }
+  } catch (e) { if (!isAbort(e)) toast(e.message, 'err'); }
 }
 function renderGroups(groups) {
   $('groupsNote').textContent = groups.length ? groups.length + ' 个分组' : '暂无分组';
@@ -789,7 +999,7 @@ async function loadRouting() {
   if (routesDirty && !(await ask('重新加载会丢弃尚未保存的路由修改。继续吗？', '重新加载'))) return;
   routeControls(true);
   try {
-    const { config } = await api('routing');
+    const { config } = await api('routing', { key: 'view:models:routing' });
     $('routeRows').innerHTML = (config.model_routes || []).map(routeRow).join('');
     $('hiddenModels').value = (config.models.hidden || []).join(', ');
     $('blockedModels').value = (config.models.blocked || []).join(', ');
@@ -797,6 +1007,7 @@ async function loadRouting() {
     routeControls(false);
     routeMessage('规则保存后立即生效，模型名单用逗号分隔。');
   } catch (e) {
+    if (isAbort(e)) return;
     $('routeRefresh').disabled = false;
     if (routesDirty) routeControls(false);
     routeMessage(e.message, true);
@@ -852,7 +1063,11 @@ async function loadModels() {
   tb.innerHTML = '<tr><td colspan="7"><div class="empty">正在向上游查询…</div></td></tr>';
   try {
     // 探测数据是可选增强：拉取失败不影响模型列表本身
-    const [d, pr] = await Promise.all([api('models'), api('model_probes').catch(() => ({}))]);
+    // 两个并发请求用不同的 key：同一个 key 会互相取消（同 key 表示"新一轮覆盖旧一轮"）。
+    const [d, pr] = await Promise.all([
+      api('models', { key: 'view:models' }),
+      api('model_probes', { key: 'view:models:probes' }).catch(() => ({})),
+    ]);
     const list = d.models || [];
     $('routeOptions').innerHTML = list.filter(m => !m.hidden).map(m => '<option value="' + esc(m.id) + '"></option>').join('');
     if (!list.length) { tb.innerHTML = '<tr><td colspan="7"><div class="empty">上游未返回模型</div></td></tr>'; return; }
@@ -883,6 +1098,7 @@ async function loadModels() {
     const hit = list.filter(m => probeOf(m.id)).length;
     $('mdNote').textContent = list.length + ' 个模型' + (hit ? ' · ' + hit + ' 个有实测上限' : '') + (d.warnings || []).map(s => ' · ' + s).join('');
   } catch (e) {
+    if (isAbort(e)) return;
     $('mdNote').textContent = '目录暂不可用';
     $('routeOptions').innerHTML = '';
     tb.innerHTML = '<tr><td colspan="7"><div class="empty">' + esc(e.message) + '</div></td></tr>';
@@ -903,24 +1119,58 @@ async function loadLogs() {
   const box = $('logBox');
   const atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 24;
   try {
-    const d = await api('logs');
+    const d = await api('logs', { key: 'view:logs' });
+    // 304（缓冲没新行）时直接返回：日志区每次重建都要对 500 行重跑正则分类并
+    // 重排 DOM，轮询周期里几乎总是"什么都没变"。
+    if (d.__notModified && box.childElementCount) return;
     const entries = (d.entries || []).filter(e => logCh === 'all' || e.ch === logCh);
-    box.innerHTML = entries.length
-      ? entries.map(e => {
-        const lvl = /error|失败|错误/.test(e.text) ? ' e' : /warn|冷却|熔断/.test(e.text) ? ' w' : '';
-        const t = e.ts ? new Date(e.ts).toLocaleTimeString('zh-CN', { hour12: false }) : '';
-        const ch = logCh === 'all' ? '<i class="lch c-' + esc(e.ch) + '">' + ({ task: '任务', chat: '对话', sys: '系统' }[e.ch] || e.ch) + '</i>' : '';
-        return '<span class="ln' + lvl + '">' + ch + esc(t + ' ' + e.text) + '</span>';
-      }).join('')
-      : '<span style="color:var(--ink-3)">暂无日志</span>';
+    // 增量追加（v1.13）：环形缓冲只在尾部追加、头部淘汰，所以正常情况下只需把
+    // 新增的几行 append 上去、裁掉溢出的旧行；只有切频道/首屏/缓冲被重置时才整块重建。
+    patchLogBox(box, entries);
     if (logPin && atEnd) box.scrollTop = box.scrollHeight;
     const counts = {};
     for (const e of (d.entries || [])) counts[e.ch] = (counts[e.ch] || 0) + 1;
     $('logNote').textContent = logCh === 'all'
       ? '任务 ' + (counts.task || 0) + ' · 对话 ' + (counts.chat || 0) + ' · 系统 ' + (counts.sys || 0)
       : (logCh === 'task' ? '任务' : logCh === 'chat' ? '对话' : '系统') + ' ' + entries.length + ' 行';
-  } catch (e) { /* 概览已提示 */ }
+  } catch (e) { if (isAbort(e)) return; /* 概览已提示 */ }
 }
+
+/* logLineHTML 单行日志的 HTML（分类正则只在生成新行时跑，不在每次轮询时全量重跑）。 */
+function logLineHTML(e) {
+  const lvl = /error|失败|错误/.test(e.text) ? ' e' : /warn|冷却|熔断/.test(e.text) ? ' w' : '';
+  const t = e.ts ? new Date(e.ts).toLocaleTimeString('zh-CN', { hour12: false }) : '';
+  const ch = logCh === 'all' ? '<i class="lch c-' + esc(e.ch) + '">' + ({ task: '任务', chat: '对话', sys: '系统' }[e.ch] || e.ch) + '</i>' : '';
+  return '<span class="ln' + lvl + '">' + ch + esc(t + ' ' + e.text) + '</span>';
+}
+
+/* logTailKey 取一行的尾部指纹（时间戳 + 文本），用于判断"已渲染的最后一行的下一行"。 */
+function logKey(e) { return (e.ts || '') + '\u0000' + (e.ch || '') + '\u0000' + e.text; }
+
+function patchLogBox(box, entries) {
+  if (!entries.length) {
+    box.innerHTML = '<span style="color:var(--ink-3)">暂无日志</span>';
+    logState = { ch: logCh, keys: [] };
+    return;
+  }
+  const keys = entries.map(logKey);
+  const prev = logState;
+  // 频道切换 / 首次渲染 / 已渲染内容与新内容对不上 → 整块重建。
+  const canAppend = prev && prev.ch === logCh && prev.keys.length > 0 && prev.keys.length <= keys.length &&
+    prev.keys.every((k, i) => k === keys[i]);
+  if (!canAppend) {
+    box.innerHTML = entries.map(logLineHTML).join('');
+    logState = { ch: logCh, keys };
+    return;
+  }
+  // 追加新增行（尾部），裁掉溢出的旧行（头部）。
+  const added = keys.slice(prev.keys.length);
+  if (added.length) box.insertAdjacentHTML('beforeend', added.map((_, i) => logLineHTML(entries[prev.keys.length + i])).join(''));
+  const overflow = box.children.length - entries.length;
+  for (let i = 0; i < overflow; i++) box.firstElementChild.remove();
+  logState = { ch: logCh, keys };
+}
+let logState = null;
 $('btnLogPin').onclick = () => {
   logPin = !logPin;
   $('btnLogPin').textContent = '自动滚动：' + (logPin ? '开' : '关');
@@ -960,7 +1210,7 @@ function put(obj, path, val) {
 
 async function loadConfig() {
   try {
-    const d = await api('config');
+    const d = await api('config', { key: 'view:config' });
     cfgLoaded = d.config;
     $('cfgPath').textContent = d.path || '';
     const f = $('cfgForm');
@@ -975,7 +1225,7 @@ async function loadConfig() {
     }
     markDurationFields(); // 回填后重置校验态（清掉残留红框；现值来自后端必然合法）
     $('cfgNote').textContent = '';
-  } catch (e) { toast('读取配置失败：' + e.message, 'err'); }
+  } catch (e) { if (!isAbort(e)) toast('读取配置失败：' + e.message, 'err'); }
 }
 function collectConfig() {
   const f = $('cfgForm'), out = {};
@@ -1252,19 +1502,32 @@ $('btnRefresh').onclick = async () => {
 };
 
 /* ── 轮询 ─────────────────────────────────────────────────────────── */
+/* 轮询节奏（v1.13）：
+   - 页面可见时每 5s 一次（配合 ETag，数据没变就是一次空 304）；
+   - 页面隐藏（切到别的标签页）时降到 60s：后台标签页的定时器本就被浏览器节流，
+     降到 60s 只是省掉无谓的请求；切回来时立刻补一次，不让用户看到旧数据。 */
+const POLL_MS = 5000, POLL_HIDDEN_MS = 60000;
 function refreshVisible() {
-  if (document.hidden || $('keyVeil').classList.contains('on')) return;
+  if ($('keyVeil').classList.contains('on')) return;
   if (view === 'accounts') loadOverview(true);
   else if (view === 'logs') loadLogs();
   else if (view === 'calls') loadCalls();
   else if (view === 'keys') loadKeys();
   else if (view === 'taskscenter') reattachQueueView();
 }
+function schedulePoll() {
+  if (refTimer) clearInterval(refTimer);
+  refTimer = setInterval(refreshVisible, document.hidden ? POLL_HIDDEN_MS : POLL_MS);
+}
 function start() {
   loadOverview(true);
-  if (refTimer) clearInterval(refTimer);
-  refTimer = setInterval(refreshVisible, 5000);
+  schedulePoll();
 }
+document.addEventListener('visibilitychange', () => {
+  if ($('keyVeil').classList.contains('on')) return;
+  schedulePoll();
+  if (!document.hidden) refreshVisible(); // 切回来立即补一次
+});
 
 /* ── 积分任务 ─────────────────────────────────────────────────────── */
 let taskUID = null;
@@ -2221,9 +2484,11 @@ function fmtTokTip(v) { return fmtTok(v); }
 async function loadUsage() {
   const hours = ($('usWindow') && $('usWindow').value) || 72;
   try {
-    const d = await api('usage?hours=' + encodeURIComponent(hours));
+    const d = await api('usage?hours=' + encodeURIComponent(hours), { key: 'view:usage' });
     renderUsage(d);
+    if (d.__notModified && lastUsageSeries) return;
   } catch (e) {
+    if (isAbort(e)) return;
     $('usChart').innerHTML = '<div class="us-empty">读取用量失败：' + esc(e.message) + '</div>';
   }
 }
@@ -2467,10 +2732,11 @@ function renderCalls() {
 async function loadCalls() {
   if (!$('callsBody')) return;
   try {
-    const d = await api('calls');
+    const d = await api('calls', { key: 'view:calls' });
     callsData = { entries: d.entries || [], cap: d.cap || 300 };
     renderCalls();
-  } catch (e) { /* 概览已提示 */ }
+    if (d.__notModified && callsData.entries.length) return;
+  } catch (e) { if (isAbort(e)) return; /* 概览已提示 */ }
 }
 if ($('btnCalls')) $('btnCalls').onclick = loadCalls;
 // 事件委托：tbody 每次重绘，监听挂在容器上不丢；过滤控件不重绘，输入焦点保持。
@@ -2536,11 +2802,15 @@ function maskKey(v) {
 async function loadKeys() {
   if (!$('keysBody')) return;
   try {
-    const [d, groupsData] = await Promise.all([api('keys'), api('groups').catch(() => ({ groups: [] }))]);
-    if (overviewData) overviewData.groups = groupsData.groups || d.groups || overviewData.groups;
+    // 密钥接口本身就带 groups（渲染权限列要用分组名），不再单独请求 groups：
+    // go('keys') 会同时调 loadGroups()，两处并发打同一个 key 会互相取消。
+    const d = await api('keys', { key: 'view:keys' });
+    if (overviewData && d.groups) overviewData.groups = d.groups;
+    // 304（数据未变）时跳过重绘：密钥列表含掩码/展开态，重建会打断操作。
+    if (d.__notModified && keysData.keys.length) return;
     keysData = d;
     renderKeys(d);
-  } catch (e) { /* 概览已提示（401 等由 api() 统一处理） */ }
+  } catch (e) { if (isAbort(e)) return; /* 概览已提示（401 等由 api() 统一处理） */ }
 }
 function renderKeys(d) {
   const tb = $('keysBody');
@@ -2576,7 +2846,10 @@ function renderKeys(d) {
       (k.total_limit?.requests ? '；累计 ' + (used.requests || 0) + '/' + k.total_limit.requests + ' 次' : '') +
       (k.total_limit?.tokens ? ' · ' + (used.tokens || 0) + '/' + k.total_limit.tokens + ' tok' : '') +
       (k.total_limit?.credits ? ' · 积分 ' + fmtCredits(used.credits || 0) + '/' + fmtCredits(k.total_limit.credits) : '');
-    const expiry = k.expires_at ? (k.expired ? '<span class="tag bad">已过期</span>' : ago(k.expires_at)) : '长期有效';
+    // 到期列：已过期是徽标（HTML 片段），未过期是相对时间（纯文本，需转义）。
+    const expired = !!k.expires_at && k.expired;
+    const expiry = !k.expires_at ? '<span style="color:var(--ink-3)">长期有效</span>'
+      : (expired ? '<span class="tag bad">已过期</span>' : '<span style="color:var(--ink-3)">' + esc(ago(k.expires_at)) + '</span>');
     return '<tr class="' + (k.enabled ? '' : 'off') + '">' +
       '<td class="mark" aria-hidden="true"><i></i></td>' +
       '<td class="who"><div class="nm">' + esc(k.name) + '</div><div class="id">' + esc(k.id) + '</div></td>' +
@@ -2584,7 +2857,7 @@ function renderKeys(d) {
       '<td>' + (k.enabled ? (k.expired ? '<span class="tag bad">已过期</span>' : '<span class="tag ok">启用</span>') : '<span class="tag mute">已停用</span>') +
         '<div class="id">' + esc(policy || '无额外限制') + '</div></td>' +
       '<td title="' + esc(usageText) + '">' + esc(usageText) + '</td>' +
-      '<td style="color:var(--ink-3)">' + esc(expiry) + '</td>' +
+      '<td>' + expiry + '</td>' +
       '<td class="acts">' +
         '<button class="xs ghost" data-a="reveal" data-id="' + esc(k.id) + '">' + (shown ? '隐藏' : '显示') + '</button>' +
         '<button class="xs ghost" data-a="copy" data-id="' + esc(k.id) + '">复制</button>' +
@@ -3087,9 +3360,11 @@ async function loadPackages() {
   $('pkExpiry').innerHTML = '';
   $('pkTableBody').innerHTML = '';
   try {
-    const d = await api('packages');
+    const d = await api('packages', { key: 'view:packages' });
     renderPackages(d);
+    if (d.__notModified && pkData) return;
   } catch (e) {
+    if (isAbort(e)) return;
     $('pkSummary').innerHTML = '<div class="empty">读取失败：' + esc(e.message) + '</div>';
   }
 }
@@ -3118,6 +3393,119 @@ if ($('pkAcct')) $('pkAcct').onchange = () => { pkTableUid = $('pkAcct').value |
 
 if ($('btnPk')) $('btnPk').onclick = loadPackages;
 
+/* ── 命令面板（Ctrl/⌘+K 或 /）───────────────────────────────────────
+   一次性入口：跳视图、搜账号、触发常用动作。键盘全程可达（↑↓ 选择、Enter 执行、
+   Esc 关闭）。结果按"视图 → 账号 → 操作"分组，最多 30 条，避免长列表拖慢渲染。 */
+const CMD_VIEWS = [
+  ['accounts', '账号池', 'i-accounts'], ['usage', '用量分析', 'i-usage'],
+  ['calls', '调用记录', 'i-calls'], ['packages', '积分构成', 'i-packages'],
+  ['taskscenter', '任务中心', 'i-taskscenter'], ['models', '模型与档位', 'i-models'],
+  ['keys', '密钥管理', 'i-keys'], ['config', '系统配置', 'i-config'], ['logs', '运行日志', 'i-logs'],
+];
+const CMD_ACTIONS = [
+  { t: '添加账号', s: '登录或导入', run: () => openAdd() },
+  { t: '刷新全部余额', s: '从上游拉取', run: () => $('btnRefresh').click() },
+  { t: '切换明暗主题', s: '外观', run: () => $('btnTheme').click() },
+  { t: '全部签到', s: '批量操作', run: () => $('btnCheckinAll').click() },
+  { t: '全部保活', s: '批量操作', run: () => $('btnKeepaliveAll').click() },
+];
+let cmdItems = [], cmdIndex = 0, cmdOpen = false;
+function cmdRender(q) {
+  const list = $('cmdList');
+  const query = (q || '').trim().toLowerCase();
+  const hit = s => !query || String(s).toLowerCase().includes(query);
+  const items = [];
+  for (const [id, name, icon] of CMD_VIEWS) {
+    if (hit(name) || hit(id)) items.push({ g: '视图', t: name, s: '', icon, run: () => go(id) });
+  }
+  for (const a of ((overviewData && overviewData.accounts) || [])) {
+    const nm = (a.nickname || '').trim() || '未命名';
+    if (hit(nm) || hit(a.uid)) {
+      items.push({
+        g: '账号', t: nm, s: a.uid.slice(0, 12), icon: 'i-accounts',
+        run: () => { go('accounts'); $('accountSearch').value = nm; filterAccounts('all'); },
+      });
+    }
+    if (items.length > 30) break;
+  }
+  for (const act of CMD_ACTIONS) {
+    if (hit(act.t) || hit(act.s)) items.push({ g: '操作', t: act.t, s: act.s, icon: 'i-arrow', run: act.run });
+  }
+  cmdItems = items.slice(0, 30);
+  cmdIndex = 0;
+  if (!cmdItems.length) {
+    list.innerHTML = '<div class="cmd-empty">没有匹配的结果</div>';
+    return;
+  }
+  let html = '', lastG = '';
+  cmdItems.forEach((it, i) => {
+    if (it.g !== lastG) { lastG = it.g; html += '<div class="cmd-grp">' + esc(it.g) + '</div>'; }
+    html += '<div class="cmd-it' + (i === cmdIndex ? ' on' : '') + '" role="option" data-i="' + i + '">' +
+      '<svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><use href="#' + it.icon + '"/></svg>' +
+      '<span class="t">' + esc(it.t) + '</span>' +
+      (it.s ? '<span class="s">' + esc(it.s) + '</span>' : '') + '</div>';
+  });
+  list.innerHTML = html;
+}
+function cmdSync() {
+  document.querySelectorAll('#cmdList .cmd-it').forEach((el, i) => el.classList.toggle('on', i === cmdIndex));
+  const cur = document.querySelector('#cmdList .cmd-it.on');
+  if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest' });
+}
+function cmdShow() {
+  if (cmdOpen) return;
+  cmdOpen = true;
+  $('cmdVeil').classList.add('on');
+  $('cmdInput').value = '';
+  cmdRender('');
+  setTimeout(() => $('cmdInput').focus(), 30);
+}
+function cmdHide() {
+  if (!cmdOpen) return;
+  cmdOpen = false;
+  $('cmdVeil').classList.remove('on');
+}
+function cmdRun(i) {
+  const it = cmdItems[i];
+  cmdHide();
+  if (it && it.run) it.run();
+}
+if ($('cmdVeil')) {
+  $('cmdInput').addEventListener('input', () => cmdRender($('cmdInput').value));
+  $('cmdInput').addEventListener('keydown', ev => {
+    if (ev.key === 'ArrowDown') { ev.preventDefault(); cmdIndex = Math.min(cmdItems.length - 1, cmdIndex + 1); cmdSync(); }
+    else if (ev.key === 'ArrowUp') { ev.preventDefault(); cmdIndex = Math.max(0, cmdIndex - 1); cmdSync(); }
+    else if (ev.key === 'Enter') { ev.preventDefault(); cmdRun(cmdIndex); }
+    else if (ev.key === 'Escape') { ev.preventDefault(); cmdHide(); }
+  });
+  $('cmdList').addEventListener('click', ev => {
+    const el = ev.target.closest('.cmd-it');
+    if (el) cmdRun(Number(el.dataset.i));
+  });
+  $('cmdVeil').addEventListener('click', ev => { if (ev.target === $('cmdVeil')) cmdHide(); });
+  document.addEventListener('keydown', ev => {
+    // 单键快捷键：焦点在"能打字"的元素里时不拦截，避免影响正常输入。
+    // 用 activeElement 判定——合成事件里 ev.target 可能是 document，不可靠。
+    const ae = document.activeElement;
+    const tag = (ae && ae.tagName) || '';
+    // SELECT 也算：原生下拉里敲字母是"按首字母找选项"，不能让快捷键抢走。
+    const isTextInput = tag === 'TEXTAREA' || tag === 'SELECT' ||
+      (tag === 'INPUT' && !/^(checkbox|radio|button|submit|reset|range|file)$/.test(ae.type || ''));
+    const typing = !!ae && (ae.isContentEditable || isTextInput);
+    const mod = ev.ctrlKey || ev.metaKey;
+    if (mod && (ev.key === 'k' || ev.key === 'K')) { ev.preventDefault(); cmdOpen ? cmdHide() : cmdShow(); return; }
+    // 单键快捷键：输入框聚焦时不拦截，避免影响正常打字。
+    if (typing || mod || ev.altKey || $('keyVeil').classList.contains('on')) return;
+    if (ev.key === '/') { ev.preventDefault(); cmdShow(); }
+    else if (ev.key === 'n' || ev.key === 'N') { ev.preventDefault(); openAdd(); }
+    else if (ev.key === 'r' || ev.key === 'R') { ev.preventDefault(); $('btnRefresh').click(); }
+    else if (ev.key === 't' || ev.key === 'T') { ev.preventDefault(); $('btnTheme').click(); }
+    else if (ev.key >= '1' && ev.key <= '9') {
+      const v = CMD_VIEWS[Number(ev.key) - 1];
+      if (v) { ev.preventDefault(); go(v[0]); }
+    }
+  });
+}
 // 先注册各视图的控件，再处理直接打开的带锚点链接。
 function viewFromHash() {
   const id = location.hash.slice(1);

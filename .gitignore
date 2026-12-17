@@ -22,6 +22,7 @@ config.json
 
 # 构建产物与发布包
 /dist/
+/build_out/
 *.zip
 *.tar
 *.tar.gz

@@ -450,7 +450,7 @@ func (p *Panel) tasksQueueStatus(w http.ResponseWriter, r *http.Request) {
 	defer q.mu.Unlock()
 	items := make([]queueItem, len(q.items))
 	copy(items, q.items)
-	writeJSON(w, http.StatusOK, map[string]any{
+	writeJSONCached(w, r, map[string]any{
 		"running":    q.running,
 		"total":      len(items),
 		"conc":       q.conc,
