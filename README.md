@@ -6,12 +6,12 @@
 
 <p align="center">
   <b>把腾讯 CodeBuddy 账号变成 OpenAI 兼容 API 的多账号网关 · 附 Web 管理面板</b><br>
-  <b>多协议入口</b>（Anthropic Messages · OpenAI Responses · Gemini generateContent）· <b>联网搜索</b>（Claude Code WebSearch · `/v1/search/messages` · MCP `/mcp`）· <b>调用记录</b>（分页 / 字段过滤 / 失败详情）· <b>API 密钥管理</b> · 模型级限流精确冷却 · 账号池轮转 · 熔断与冷却 · 会话粘性 · 定时签到 / 活跃 / 旅行 / 保活 / 成长任务队列 · <b>成长任务一键完成（17/18）</b> · 流式 / 非流式
+  <b>多协议入口</b>（Anthropic Messages · OpenAI Responses · Gemini generateContent）· <b>模型路由</b>（别名 / 多候选回退 / 隐藏与屏蔽）· <b>联网搜索</b>（Claude Code WebSearch · `/v1/search/messages` · MCP `/mcp`）· <b>调用记录</b>（分页 / 字段过滤 / 失败详情）· <b>API 密钥管理</b>（配额 / 模型 / 上游 / 分组策略）· <b>账号治理</b>（暂停 / 优先级 / 分组 / 单号屏蔽模型）· 模型级限流精确冷却 · 账号池轮转 · 熔断与冷却 · 会话粘性 · 定时签到 / 活跃 / 旅行 / 保活 / 成长任务队列 · <b>成长任务一键完成（17/18）</b> · 流式 / 非流式
 </p>
 
 <p align="center">
   <img alt="Version" src="https://img.shields.io/badge/version-1.12.14--zhima-2f81f7?style=flat-square">
-  <img alt="Go" src="https://img.shields.io/badge/Go-1.22.5-00ADD8?logo=go&logoColor=white&style=flat-square">
+  <img alt="Go" src="https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white&style=flat-square">
   <img alt="API" src="https://img.shields.io/badge/API-OpenAI_Compatible-412991?style=flat-square">
   <img alt="Protocols" src="https://img.shields.io/badge/Protocols-OpenAI%20%7C%20Anthropic%20%7C%20Responses%20%7C%20Gemini-6E4AFF?style=flat-square">
   <img alt="Deploy" src="https://img.shields.io/badge/Deploy-Single_Binary%20%7C%20Docker-2496ED?style=flat-square">
@@ -20,7 +20,7 @@
 
 ---
 
-> **维护状态**：本项目自 `v1.12.0-zhima` 起**独立维护**（`1.11.x` 为上游基线时代），版本号随功能递增，`-zhima` 为项目标识后缀。
+> **维护状态**：本项目自 `v1.12.0-zhima` 起**独立维护**（`1.11.x` 为上游基线时代），版本号随功能递增，`-zhima` 为项目标识后缀。各版本改动见 [Releases](https://github.com/MOONKEY0510/workbuddy_api/releases)（说明由 CI 按提交记录自动生成）。
 > 基线来自 [linguo2625469/workbuddy2api-panel](https://github.com/linguo2625469/workbuddy2api-panel)（其本身是 [Sliverkiss/workbuddy2api](https://github.com/Sliverkiss/workbuddy2api) 的增强分支）。
 > 本项目在基线之上的二次开发见 **[本项目的二开特性](#-本项目的二开特性)**——多协议入口、调用记录、API 密钥管理、模型级限流精确冷却等，每一项都可在 `git log` 中逐项核对。
 
@@ -74,13 +74,13 @@ url = "http://localhost:7863/mcp"
 | [快速开始](#快速开始) | [成长任务一键完成（17/18）](#-成长任务一键完成1718) | [API 端点](#-api-端点) | [常见问题](#常见问题) |
 | [核心能力](#核心能力) | [核心行为语义](#核心行为语义) | [请求级日志](#请求级日志) | [免责声明](#免责声明) |
 | [架构总览](#架构总览) | [Web 管理面板](#-web-管理面板) | [部署运维](#部署运维) | [License](#license) |
-| [仓库结构](#仓库结构) | [与上游的差异](#-与上游的差异继承自增强分支) | — | — |
+| [仓库结构](#仓库结构) | [与上游的差异](#-与上游的差异继承自增强分支) | [版本与更新日志](#版本与更新日志) | — |
 
-**深度文档**（从 README 拆出，全文保留）：[成长任务与活动体系](docs/tasks.md) · [核心行为语义与运行时细节](docs/behavior.md) · [基线沿革与关键断言对照](docs/upstream.md) · [常见问题（完整）](docs/faq.md)
+**深度文档**（从 README 拆出，全文保留）：[成长任务与活动体系](docs/tasks.md) · [核心行为语义与运行时细节](docs/behavior.md) · [基线沿革与关键断言对照](docs/upstream.md) · [常见问题（完整）](docs/faq.md) · [控制台界面说明](docs/ui.md)
 
 ## 项目简介
 
-WorkBuddy2API 是一个自托管的 **OpenAI 兼容反向代理网关**，将腾讯 CodeBuddy（`copilot.tencent.com`）账号包装为统一的 `/v1/chat/completions` 服务。
+WorkBuddy2API 是一个自托管的 **OpenAI 兼容反向代理网关**，将腾讯 WorkBuddy / CodeBuddy 账号包装为统一的 `/v1/chat/completions` 服务（CN 桌面端入口 `www.workbuddy.cn`，上游 API 仍含 `copilot.tencent.com`）。
 
 - 官方不提供 OpenAI 形态的开放 API，本项目通过 **OAuth 设备授权**（面板「添加账号」或 `login.sh`）获取账号凭证，在网关侧做 token 自动刷新、账号池调度与流量治理；
 - 面向 **个人多账号** 场景：多账号共享、单号故障自动换号、冷却 / 熔断防止雪崩、会话粘性保证多轮上下文不跳号；
@@ -95,7 +95,7 @@ WorkBuddy2API 是一个自托管的 **OpenAI 兼容反向代理网关**，将腾
 - **Docker + Docker Compose**（服务端部署方式，镜像内已含低权限用户与全部工具脚本）——或
 - **Windows / macOS / Linux 直接跑单文件二进制**（无需 Docker，见下方「Windows 单文件运行」）
 - 一个或多个已注册的 CodeBuddy 账号，用于 OAuth 登录
-- 宿主机 Go ≥ 1.22（仅从源码构建时需要）
+- 宿主机 Go ≥ 1.26（仅从源码构建时需要）
 
 ### 方式〇：GHCR 镜像（免克隆免构建）
 
@@ -119,8 +119,7 @@ curl -s http://localhost:7863/healthz
 > **首次发布后须将包设为公开**：GitHub 仓库页 → Packages → `workbuddy_api` →
 > Package settings → Change visibility → Public，否则拉取需要 `docker login ghcr.io`。
 >
-> 镜像 tag 规则：`main` 分支推送 `latest` / `main` / `sha-xxxxxx`；打 `v*` tag 额外发布
-> `1.2.3` / `1.2` / `1` 语义化版本；PR 仅构建验证、不推送。
+> 镜像 tag 规则：打 `v*` tag 或手动触发时发布 `latest`（仅默认分支）/ `1.2.3` / `1.2` / `sha-xxxxxx`；PR 仅构建验证、不推送。
 
 ### 方式一：Docker Compose（推荐服务器部署）
 
@@ -241,8 +240,10 @@ curl -s http://localhost:7863/v1/chat/completions \
 | 🗑️ **指纹脱敏** | 出站请求体黑名单指纹字段清洗（可关闭），与提示词体系两层叠加 |
 | 📊 **可观测** | 每请求一行表格日志（TTFB / token 速率 / uid）；`/healthz` 带 `service` 身份标识可接负载均衡 / 宿主探活 |
 | 💾 **状态持久化** | 池状态本地原子落盘 + Upstash Redis 异步镜像（可选），重启择新恢复 |
-| 🖥️ **Web 管理面板** | 内嵌单页面板（明暗主题），账号运维 / 模型档位查询 / 在线改配置（热生效）/ 运行日志 / 积分任务 / **API 密钥管理**，见 [Web 管理面板](#-web-管理面板) |
+| 🖥️ **Web 管理面板** | 内嵌单页面板（明暗主题、响应式抽屉），账号治理 / 模型路由 / 模型档位查询 / 在线改配置（热生效）/ 运行日志 / 积分任务 / **API 密钥管理与分组**，见 [Web 管理面板](#-web-管理面板) |
 | 🌐 **多协议入口** | 入站 **Anthropic Messages / OpenAI Responses / Gemini generateContent** 自动转成 OpenAI 格式，复用同一条转发管线（选号 / 轮转 / 降级 / 改写 / 用量观测全部生效），客户端零改造接入，见[本项目的二开特性](#-本项目的二开特性) |
+| 🔀 **模型路由** | 别名、多候选按序回退、隐藏/屏蔽模型；四个协议入口共用同一组规则，保存后热生效 |
+| 🔎 **联网搜索** | Claude Code WebSearch 自动拦截、`/v1/search/messages` 与 MCP `/mcp`（`web_search` 工具），复用账号池与调用记录 |
 
 > 上表是网关能力的全貌（含继承自基线的能力）；**本项目自己新增的能力**——多协议入口的协议转换层、调用记录、API 密钥管理、模型级限流精确冷却等——集中见下一节。
 
@@ -256,9 +257,13 @@ curl -s http://localhost:7863/v1/chat/completions \
 |---|---|
 | **调用记录视图（新）** | 逐请求明细流水：每次上游尝试记一行——时间 / 账号 / 域 / 模型 / 状态 / 耗时 / 输入 / 缓存命中 / 思考 / 输出 / 合计 / 积分。新增 `internal/calls`（纯内存环形缓冲，最近 300 条）与 `GET /panel/api/calls`；装配与写入点：`cmd/server/main.go`、`internal/server/handler.go`（与用量统计同一汇聚点，成功与否都记）、`internal/pool/entry.go`（搬运缓存 / 思考 token 明细） |
 | **调用记录：分页 + 字段过滤 + 失败详情（新）** | 过滤条支持「选择字段（账号 / 模型 / 域 / 状态码 / 失败分类 / 失败原因）+ 关键字」与「全部 / 只看失败 / 只看成功」快捷筛选，计数随筛选联动；底部分页条（总计 / 每页行数 20·30·50·100 / 页码，页数 >10 时中间折叠为省略号），过滤变化回到第 1 页、页码越界自动收敛到末页；失败行可点开**失败详情**（错误分类 + HTTP 状态 + 上游错误原文 + 账号 / 模型 / 完整时间 / 耗时）。后端侧 `calls.Entry` 新增 `status` / `kind` / `err` 三个字段并在 `recordAttempt` 的失败分支填充（分类取 `upstream.ErrKind` 词表，传输层错误记 `transport`），`calls.Add` 统一截断错误原文到 600 字节防体积失控；前端 `internal/panel/app.js`（`renderCalls` / `callsPageWindow` / `callsDetail`）纯本地分页、过滤与展开，展开态按 `seq` 在翻页与自动刷新后保持 |
-| **API 密钥管理（新）** | 侧边栏新增「Key 管理」视图，把「调用凭证」与「面板登录凭证」解耦。`internal/keys`（托管密钥库：`data/api_keys.json` 0600 原子落盘、常量时间校验、`last_used` 防抖落盘、上限 50 枚）+ `internal/panel/keys.go`（`GET/POST /panel/api/keys`、`/{id}/update`、`/{id}/remove`）+ 前端视图与 `internal/server/handler.go`（`authorize`：主密钥或任一启用托管密钥）。**权限边界**：托管密钥只授权 `/v1/*`、`/status`，面板管理面只认主密钥——避免「调用凭证 → 管理面」的权限升级 |
+| **API 密钥管理（新）** | 侧边栏新增「密钥管理」视图，把「调用凭证」与「面板登录凭证」解耦。`internal/keys`（托管密钥库：`data/api_keys.json` 0600 原子落盘、常量时间校验、`last_used` 防抖落盘、上限 50 枚；支持到期时间、每日/总量请求数·Token·积分配额、模型白名单、允许上游、默认上游与账号分组范围，配额校验与用量回写/失败退还原子记账）+ `internal/panel/keys.go`（`GET/POST /panel/api/keys`、`/{id}/update`、`/{id}/regenerate`、`/{id}/remove`）+ 前端视图与 `internal/server/key_policy.go`（`authenticateToken`：主密钥或托管密钥，按密钥裁剪模型与上游目标、按分组限定选号范围）。**权限边界**：托管密钥只授权 `/v1/*`、`/mcp` 与 `/status`，面板管理面只认主密钥——避免「调用凭证 → 管理面」的权限升级 |
 | **`Dockerfile.cn`（受限网络构建版）** | 与原 Dockerfile 产物等价，仅构建期适配国内 / 受限网络：Go 模块走 `goproxy.cn`、Alpine 包走 USTC 镜像、省略 `# syntax` 指令避免额外拉取 `dockerfile` frontend 镜像、声明并透传 `HTTP_PROXY` 等 ARG 以便清空 Docker Desktop 注入的不可达代理。用法见文件头部注释 |
-| **多协议入口（新）** | 新增 `internal/convert`（Anthropic Messages / OpenAI Responses / Gemini generateContent ⇄ OpenAI Chat Completions 双向转换，含流式事件编码）与 `internal/server/protocol.go`（`/v1/messages`、`/v1/messages/count_tokens`、`/v1/responses`、`/v1beta/models/{model}:*` 四个入口 + 管道复用既有 `chatCompletions`）；`internal/httpauth` 新增 `VerifyToken` 供 `x-api-key` / `x-goog-api-key` / `?key=` 凭证位置兼容。既有 `/v1/chat/completions` 行为零改动 |
+| **多协议入口（新）** | 新增 `internal/convert`（Anthropic Messages / OpenAI Responses / Gemini generateContent ⇄ OpenAI Chat Completions 双向转换，含流式事件编码）与 `internal/server/protocol.go` / `bridge.go`（`/v1/messages`、`/v1/messages/count_tokens`、`/v1/responses`、`/v1beta/models/{model}:*` 四个入口 + 管道复用既有 `chatCompletions`；`/v1/messages` 与 `/v1/responses` 接入 CLIProxyAPI 翻译层，支持 Claude `thinking`/`output_config.effort` 与 Codex custom tool 往返）；`internal/httpauth` 新增 `VerifyToken` 供 `x-api-key` / `x-goog-api-key` / `?key=` 凭证位置兼容。既有 `/v1/chat/completions` 行为零改动 |
+| **模型路由（新）** | 新增 `internal/modelroute`：别名/多候选回退规则（`*` 替换、`override_catalog`、最多 16 目标）、模型隐藏/屏蔽名单，编译后写入 `livecfg` 热生效；`internal/server/model_route.go` 在四个协议入口统一先路由再翻译，`/v1/models` 合并别名与路由目标并隐藏/屏蔽不可见模型；配置保存失败不改动文件与在线策略 |
+| **联网搜索 + MCP（新）** | `internal/upstream/search.go` 调桌面端 `POST /agenttool/v1/search`（独立 Node fetch 头、20s 超时、域名/时间范围、过滤非 http(s) 链接）；`internal/server/search.go` / `search_messages.go` / `mcp.go` 提供 Claude Code WebSearch 拦截、`POST /v1/search/messages` 与无状态 MCP `POST /mcp`（工具 `web_search`）；搜索复用账号池、401 刷新重放与调用记录（不计 token 用量） |
+| **账号治理（新）** | `internal/pool/manage.go`：账号分组 CRUD、暂停/恢复选号、优先级 0–99、单号不接模型（支持 `*` 通配）、6004/11102 自动屏蔽与成功清命、暂停/分组计数；面板新增单号设置、批量操作与分组管理接口 |
+| **官方桌面端出站对齐（新）** | CN 桌面端 `5.13.1` / CLI `2.185.0`，Global `5.12.4` / CLI `2.181.0`；聊天头族补 `X-Client-*` / `X-Stainless-*` / B3+W3C 链路 / 会话与 harness 步进；请求体补 `cache_retention` / `reasoning_summary` / `harnessMetadata` / `initiator`；刷新并发单飞 + 401 重放一次 + 身份合并校验；响应 gzip/br 解压；默认 WorkBuddy Electron/Node TLS ClientHello 指纹（`upstream.tls_fingerprint` 可关） |
 | **模型级限流：精确冷却 + 可视化（新）** | 6004（模型级用量限流）只停「该账号 × 该模型」：冷却截止**直接采信上游「将在 … 重置」墙钟**，不再被账号级 `soft_rate_max` 截断——6004 的重置窗口常达数小时，截断会提前解冻、解冻即再撞 429（实测：01:33 撞限、上游说 03:46 重置，旧逻辑冷到 03:33）。新增 `cooldown.model_rate_max` 可选封顶（默认空 = **不封顶**，面板可改、热生效）。6004 判定**前置**：即使文案缺失/变体也只做模型级有界退避，账号级状态一律不动。该模型全池无号可用时回 **429 + 原因说明**（受限号数 / 最早恢复时刻 / 建议换模型），不再笼统 503。面板账号池新增「模型限流 ×N」标签与**逐行明细**（模型名 + 恢复时刻，多模型同时限额各占一行，>3 折叠，悬停见完整台账）。落点：`internal/pool/cooldown.go`（`CooldownSoftForModel` / `cappedModelUntilLocked` / `ModelBlockSummary`）、`internal/server/handler.go`（`applyErrorPolicy` / 选号失败归因）、`internal/panel/app.js`（`rlmRows` / `hmClock`） |
 
 ### 面板前端改造（`internal/panel/index.html` · `internal/panel/app.js`）
@@ -269,7 +274,8 @@ curl -s http://localhost:7863/v1/chat/completions \
 | **用量趋势图自绘重写** | 纯 SVG 面积 + 折线（不引第三方图表库）：y 轴按「好看的刻度」（1/2/5 × 10ⁿ）取整、渐变填充、跨天分隔线、数据点、悬停十字线与浮动卡片、x 轴按真实时间取点、单点居中不贴边、宽度自适应容器 |
 | **导航与可读性** | 侧栏新增「调用记录」（概览 / 运营 / 系统三组）并接入自动刷新；表头 / 图例中文化（Prompt / Completion → 输入 / 输出）；缓存命中列显示「命中量 + 占输入百分比」；积分单独格式化（小值保精度、大值 k / m 缩写）与千分位整数；账号池「可用 / 总额」积分弱化排版 |
 | **「积分构成」视图重做** | **账号对比**：来源分组卡片（色点 + 名称 + 个数 + 剩余/总额 + 进度条），点击组展开逐包明细（剩余/额度/到期时间）；点卡片标题在下方列表筛选该账号 → **积分到期分布**：横向分段柱状图（灰轨道 = 本行额度合计，绿段 = 各包剩余 / 本行额度——额度未动即占满、消耗越多灰缺口越大，剩余 0 的包不占位；≤30 天逐天、更长并入「30+ 天」）→ **包明细**：专门逐包列表，**按需加载**（默认不渲染，选账号或点卡片标题后显示；「全部账号」按到期升序、单账号按面额降序，≤3 天到期标红 / ≤7 天标黄）。轨道悬停为自定义信息卡（替代原生 `title`） |
-| **Key 管理交互与弹窗** | 新建密钥改为**弹窗先填名称再生成**（空值拦截、Enter 创建 / Esc 取消；避免误点直接产出「未命名」密钥）；弹窗标题加图标徽章、按钮全尺寸；列表支持掩码显示 / 复制 / 改名 / 停用 / 删除，停用与删除立即失效 |
+| **密钥管理交互与弹窗** | 新建密钥改为**弹窗先填名称再生成**（空值拦截、Enter 创建 / Esc 取消；避免误点直接产出「未命名」密钥）；弹窗标题加图标徽章、按钮全尺寸；列表支持掩码显示 / 复制 / 策略编辑 / 重置 / 停用 / 删除，停用、删除与重置立即失效 |
+| **新版控制台界面** | 样式与图标拆到 `internal/panel/ui/`（`console.css` + SVG，经 `/panel/ui/{asset}` 内嵌下发）；账号首页改为积分总览 + 状态分布 + 账号列表，支持搜索、状态/分组筛选、批量勾选、桌面折叠侧栏与移动端抽屉；账号单号设置弹层、分组管理、模型路由编辑器、密钥策略编辑弹层；登录页重做，登录前不加载业务数据 |
 | **导入 JSON 拖放区** | 原生 `<input type=file>`（「选择文件 未选择任何文件」）替换为虚线拖放区：点击选择 / 拖拽文件 / 键盘（Enter / 空格）三入口统一到 `doImport(file)`；显示已选文件名与大小，非 `.json` 前端直接拒绝 |
 | **自定义下拉组件** | 原生 `<select>` 弹层是系统样式（Windows Chrome 蓝色高亮）无法自定义：视觉隐藏原生 select（读写与 `change` 事件全保留，业务代码零改动），渲染自定义按钮 + `fixed` 定位弹层（`.box` 有 `overflow:hidden`，absolute 弹层会被裁掉；底部空间不足自动向上弹）。覆盖用量时间窗口 / 任务中心并发 / 包明细账号筛选 |
 | **界面细节** | 「模型能力」标题里夹带的开发者备注改为正式提示条；toast 淡出过渡、统计卡布局等样式梳理 |
@@ -297,6 +303,8 @@ curl -s http://localhost:7863/v1/chat/completions \
 
 官方「成长计划」的 18 个成长任务中，**17 个可在面板上一键纯 API 完成**——无需安装官方客户端、无需人工交互，点一下「一键完成」即自动推进进度、等待异步计分落定并**自动领奖**。全新账号一键全做完约 **+1950 credits +78 能量**，其中仅数个任务涉及真实对话，其余全部为行为事件上报。
 
+此外还支持 2026-11 活动专家任务（直播电商教练 / 抖音策略师 / 中国电商运营专家 / 商家宣传页与海报设计师 / 无畏契约拼豆专家）以及小程序口径的「校园日」「小程序首对话」等任务；列表查询对 growth/billing 域短窗限流带退避重试，一键完成各项之间统一节流。
+
 同一套体系还覆盖：开学季小程序活动（5/5 全自动）、连登档位兑换与抽奖闭环（挂签到排程自动跑）、面板「任务中心」的全账号任务扫描与执行队列。
 
 > 任务覆盖与奖励明细、判据事件链实现原理、任务中心与开学季细节见 **[docs/tasks.md](docs/tasks.md)**。
@@ -306,6 +314,13 @@ curl -s http://localhost:7863/v1/chat/completions \
 本项目基线为 [linguo2625469/workbuddy2api-panel](https://github.com/linguo2625469/workbuddy2api-panel)（其本身是 [Sliverkiss/workbuddy2api](https://github.com/Sliverkiss/workbuddy2api) 的增强分支）。Web 管理面板、浏览器内 OAuth 添加账号、在线配置热更新、积分任务体系、粘性会话内容回退、安全加固等能力**继承自基线**，属基线的功劳；本项目自己在基线之上的增量见 [本项目的二开特性](#-本项目的二开特性)。
 
 > 基线新增能力明细、两轮上游同步沿革、未做 / 待办事项，以及「关键断言 ↔ 代码出处」对照表见 **[docs/upstream.md](docs/upstream.md)**。
+
+## 版本与更新日志
+
+- **发版流程**：递增 `cmd/server/main.go` 中的 `appVersion`（`-zhima` 后缀）→ 提交 → 打 `v*` tag 并推送。
+  tag 触发 `go-binaries`（测试 + 五平台二进制 + Release）与 `docker-ghcr`（多架构镜像）；tag 与源码版本不一致会直接构建失败。
+- **Release 说明**：`go-binaries` 的 `publish` 任务自动读取上一个 tag 到当前 tag 的提交，按提交类型（`feat` / `fix` / `build` / `docs` 等）分组生成中文变更列表并附 compare 链接，无需手写更新日志。
+- **历史版本**：全部版本与逐项改动见 [Releases](https://github.com/MOONKEY0510/workbuddy_api/releases) 与 `git log`。
 
 ## 架构总览
 
@@ -338,15 +353,17 @@ flowchart LR
 │   ├── signin/ · login/ · credit/    # 签到 / OAuth 登录 / 积分日报 CLI
 │   └── trial/                        # global trial 加油包一次性批量领取
 ├── internal/
-│   ├── auth/                         # 凭证解析、token 刷新、realm（CN / global）判定
-│   ├── pool/                         # 账号池：三因子选号 / 冷却 / 熔断 / 在途 / 粘性
+│   ├── auth/                         # 凭证解析、账号字段保存、realm（CN / global）判定
+│   ├── pool/                         # 账号池：三因子选号 / 冷却 / 熔断 / 在途 / 粘性 / 分组与治理
 │   ├── scheduler/                    # 定时排程：签到 / 活跃 / 旅行 / 保活 / 夜猫子 / 成长队列
-│   ├── server/                       # OpenAI 兼容 HTTP 层：鉴权 / 改写 / SSE 重建 / 请求日志
+│   ├── server/                       # OpenAI 兼容 HTTP 层：鉴权 / 密钥策略 / 模型路由 / 搜索 / SSE 重建 / 请求日志
 │   ├── convert/                      # 多协议适配：Anthropic Messages / Responses / Gemini ⇄ OpenAI 互转
-│   ├── upstream/                     # 上游客户端：chat · billing · growth · 任务判据事件链
-│   ├── panel/                        # Web 管理面板（index.html + app.js 经 go:embed 进二进制）
+│   ├── modelroute/                   # 模型路由规则编译、别名/回退解析与目录可见性
+│   ├── upstream/                     # 上游客户端：chat · billing · growth · 搜索 · 刷新 · TLS 指纹 · 任务判据事件链
+│   ├── keys/                         # 托管 API 密钥：配额 / 到期 / 模型 / 上游 / 分组策略
+│   ├── panel/                        # Web 管理面板（index.html + app.js + ui/ 经 go:embed 进二进制）
 │   ├── prompt/                       # 系统提示词：内置默认 + 降级中性提示词
-│   ├── session/ · redisstore/        # 会话粘性内存表 + Upstash Redis 异步镜像
+│   ├── session/ · redisstore/        # 会话粘性内存表 + 请求/会话 ID + Upstash Redis 异步镜像
 │   ├── usage/ · calls/               # 用量聚合台账（data/usage.json）+ 逐请求明细环形缓冲
 │   └── httpauth/ · livecfg/ · logfmt/  # 常量时间鉴权 / 热生效配置快照 / 日志格式约定
 ├── scripts/                          # Python 工具（探测 / 诊断 / 逆向验证），见「工具脚本」
@@ -395,6 +412,8 @@ flowchart LR
 | `upstream.cli_version` | CN `2.185.0` / Global `2.181.0` | UA 的 `CLI/<ver>` 段 + `harnessMetadata.harnessVersion` |
 | `upstream.cache_retention` | `long` | 客户端未显式携带时补 `cache_retention`：`long` / `short` / `off`（`off` 不补） |
 | `upstream.tls_fingerprint` | `true` | 使用官方 Electron/Node WorkBuddy ClientHello 指纹；`false` 回退标准 Go TLS |
+| `model_routes` | `[]` | 模型路由规则：`match`（支持一个 `*`）、`target` 或 `targets`（1–16 个回退目标）、`override_catalog`（覆盖目录已有模型）。未配置时模型名原样透传 |
+| `models.hidden` | `[]` | 对外隐藏的精确模型名（不带前缀时同时隐藏 CN / Global 两个域）；`models.blocked` 需带 `cn:` / `global:` 前缀，支持 `*` |
 | `upstream.client_name` | 空 | 用量归属头取值（`X-IDE-Name` / `X-IDE-Type` / `X-IDE-Version`）；空 = 对齐官方桌面端；显式 `SaaS` 关闭归属与客户端身份头 |
 | `upstream.device_token` | 空 | `X-Device-Token` 设备风控头全局兜底；auth 文件内 `device_token` 优先 |
 | `upstream.device_token_file` | 空 | 设备 token 文件兜底（宿主落盘的桌面端 token，5 分钟读取缓存） |
@@ -432,7 +451,7 @@ flowchart LR
 
 加载顺序：JSON 文件 → `WB2A_*` 环境变量（变量非空才覆盖）：
 
-`WB2A_LISTEN` · `WB2A_API_KEY` · `WB2A_AUTH_DIR` · `WB2A_STATE_FILE` · `WB2A_SOFT_RATE`(duration) · `WB2A_SOFT_RATE_MAX`(duration) · `WB2A_MODEL_RATE_MAX`(duration) · `WB2A_TIMEOUT_SECONDS` · `WB2A_HEADER_TIMEOUT_SECONDS` · `WB2A_IDLE_TIMEOUT_SECONDS` · `WB2A_USER_AGENT` · `WB2A_CLIENT_VERSION` · `WB2A_CLI_VERSION` · `WB2A_CLIENT_NAME` · `WB2A_DEVICE_TOKEN` · `WB2A_DEVICE_TOKEN_FILE` · `WB2A_PASSTHROUGH_IP`(bool) · `WB2A_SANITIZE_FINGERPRINTS`(bool) · `WB2A_PROMPT_MODE` · `WB2A_PROMPT_FILE` · `WB2A_EXPIRING_SOON`(duration)
+`WB2A_LISTEN` · `WB2A_API_KEY` · `WB2A_AUTH_DIR` · `WB2A_STATE_FILE` · `WB2A_SOFT_RATE`(duration) · `WB2A_SOFT_RATE_MAX`(duration) · `WB2A_MODEL_RATE_MAX`(duration) · `WB2A_TIMEOUT_SECONDS` · `WB2A_HEADER_TIMEOUT_SECONDS` · `WB2A_IDLE_TIMEOUT_SECONDS` · `WB2A_USER_AGENT` · `WB2A_CLIENT_VERSION` · `WB2A_CLI_VERSION` · `WB2A_CACHE_RETENTION` · `WB2A_TLS_FINGERPRINT`(bool) · `WB2A_CLIENT_NAME` · `WB2A_DEVICE_TOKEN` · `WB2A_DEVICE_TOKEN_FILE` · `WB2A_PASSTHROUGH_IP`(bool) · `WB2A_SANITIZE_FINGERPRINTS`(bool) · `WB2A_PROMPT_MODE` · `WB2A_PROMPT_FILE` · `WB2A_EXPIRING_SOON`(duration)
 
 ## 核心行为语义
 
@@ -447,33 +466,34 @@ flowchart LR
 
 ## 🖥️ Web 管理面板
 
-内嵌式管理面板（`internal/panel`，前端 go:embed 单文件打进二进制，无外部构建依赖），服务启动后访问：
+内嵌式管理面板（`internal/panel`，前端 `index.html` / `app.js` / `ui/` 资源经 go:embed 打进二进制，无外部构建依赖），服务启动后访问：
 
 ```
 http://127.0.0.1:7863/panel/
 ```
 
 鉴权与 API 同口径：`api_key` 非空时面板要求输入一次密钥（浏览器 localStorage 记住）；为空则直接可用。
-界面支持**明暗主题切换**（首次跟随系统偏好，点击按钮两态翻转并记住选择），左侧导航分九个视图（概览 / 运营 / 系统三组）：
+界面支持**明暗主题切换**（首次跟随系统偏好，点击按钮两态翻转并记住选择），左侧导航分九个视图（概览 / 运营 / 系统三组）；窄屏自动切卡片布局，侧栏可在桌面折叠、移动端变抽屉：
 
 | 视图 | 功能 |
 |---|---|
-| **账号池** | 统计条（总数/可用/冷却/禁用/可用积分合计/粘性会话）+ 账号表：状态标签（可用/限流冷却/积分冷却/熔断/已禁用）、积分量条、成功失败计数、在途、单号操作（签到/余额/任务/解冻/禁用/移除）；批量「全部签到」「旅行巡检」「活跃上报」「全部保活」。**模型级限额可见**：对被 6004 限流的模型打「模型限流 ×N」标签并逐行列出行名与恢复时刻（多模型同时限额各占一行，>3 折叠为「…等 N 个模型」，跨天恢复时刻带日期，悬停看完整台账）——账号级仍显示「可用」，避免误读成整个号被停。**顶部「添加账号」**弹窗含两个页签：浏览器登录（CN / Global 版本可选，设备授权 → 凭证落盘 → **热加载进池，免重启**；国际版登录后自动完成注册地区、激活与试用额度领取）与导入 JSON（账号数组批量导入） |
+| **账号池** | 统计条（总数/可用/冷却/禁用/可用积分合计/粘性会话）+ 状态分布 + 账号表（支持昵称/UID 搜索、按状态与分组筛选、批量勾选）：状态标签（可用/限流冷却/积分冷却/熔断/已禁用/已暂停）、优先级、账号分组、单号不接模型标签、积分量条、成功失败计数、在途、单号操作（设置/签到/余额/任务/解冻/禁用/移除）；批量「全部签到」「旅行巡检」「活跃上报」「全部保活」及批量设置（暂停/优先级/加入分组）。**模型级限额可见**：对被 6004 限流的模型打「模型限流 ×N」标签并逐行列出行名与恢复时刻（多模型同时限额各占一行，>3 折叠为「…等 N 个模型」，跨天恢复时刻带日期，悬停看完整台账）——账号级仍显示「可用」，避免误读成整个号被停。**顶部「添加账号」**弹窗含两个页签：浏览器登录（CN / Global 版本可选，设备授权 → 凭证落盘 → **热加载进池，免重启**；国际版登录后自动完成注册地区、激活与试用额度领取）与导入 JSON（账号数组批量导入） |
 | **用量** | 用量总览：按时间窗（24 小时 / 3 天 / 7 天 / 30 天 / 全部历史）聚合请求数、失败数、输入输出 token、缓存命中与写入、思考 token、实扣积分、平均延迟与 TPS，并按域 / 账号 / 模型下钻 |
 | **调用记录** | 逐请求明细流水（时间 / 账号 / 域 / 模型 / 状态 / 耗时 / 输入 / 缓存命中 / 思考 / 输出 / 合计 / 积分），回答「刚才那次请求到底发生了什么」；分页浏览（每页 20 / 30 / 50 / 100 可选），支持字段过滤与成功 / 失败快捷筛选，**点失败行展开失败详情**（错误分类 + HTTP 状态 + 上游错误原文） |
 | **积分构成** | **账号对比**：来源分组卡片（色点 + 名称 + 个数 + 剩余/总额 + 进度条），点组展开逐包明细（剩余/额度/到期时间）；点卡片标题可筛选下方列表 → **积分到期分布**：横向分段柱状图（灰轨道 = 本行额度合计，绿段 = 各包剩余占比——额度未动即占满、消耗越多灰缺口越大，剩余 0 的包不占位；悬停出信息卡；≤30 天逐天、更长并入「30+ 天」）→ **包明细**：专门逐包列表，**按需加载**（默认不渲染，选账号或点卡片标题后显示；「全部账号」按到期升序、单账号按面额降序，≤3 天到期标红 / ≤7 天标黄） |
 | **任务中心** | 见上文[任务中心](docs/tasks.md#-任务中心面板新视图)：全账号扫描、执行队列、开学季状态卡 |
-| **模型与档位** | 实时查询上游：每模型的积分倍率、默认思考档、支持的档位（含「off（可关）」）、上下文长度与最大输出；若存在探测数据，最大输出列显示**实测上限与钳制告警**（见「探测模型真实输出上限」） |
-| **Key 管理** | 托管 API 密钥：新建（弹窗先填名称再生成 → 返回明文可复制）/ 改名 / 停用 / 删除，带创建时间与「最近使用」；上限 50 枚。**主密钥**（`config.json → api_key`）继续负责面板登录与全部 API；托管密钥只授权 `/v1/*`、`/status`，**不能**登录面板——把发给客户端 / 同事的调用凭证与管理面解耦，单枚泄露时停用或删除它即可独立止损。存储见[安全与合规](#安全与合规) |
-| **配置** | 在线编辑 config.json：API 密钥、定时任务（签到 / 成长队列 / 旅行 / 活跃 / 保活时点与开关、余额刷新间隔）、账号池与流量治理参数、冷却、上游超时与 UA、提示词模式、脱敏 / 粘性开关 |
+| **模型与档位** | 实时查询上游：每模型的积分倍率、默认思考档、支持的档位（含「off（可关）」）、上下文长度与最大输出；若存在探测数据，最大输出列显示**实测上限与钳制告警**（见「探测模型真实输出上限」）。顶部**模型路由**编辑器：别名/多候选回退规则（增删、排序、覆盖目录）、隐藏与屏蔽模型名单，保存后四个协议入口立即生效 |
+| **密钥管理** | 托管 API 密钥：新建（弹窗先填名称再生成 → 返回明文可复制）/ 策略编辑 / 重置 / 停用 / 删除，带创建时间、「最近使用」、到期状态、用量配额（每日/总量请求数·Token·积分）与适用范围（模型白名单、允许上游、默认上游、账号分组）；上限 50 枚。**主密钥**（`config.json → api_key`）继续负责面板登录与全部 API；托管密钥只授权 `/v1/*`、`/mcp` 与 `/status`，**不能**登录面板——把发给客户端 / 同事的调用凭证与管理面解耦，单枚泄露时停用或删除它即可独立止损。同页还提供**账号分组**管理（新建/编辑/删除，组级模型屏蔽）。存储见[安全与合规](#安全与合规) |
+| **配置** | 在线编辑 config.json：API 密钥、定时任务（签到 / 成长队列 / 旅行 / 活跃 / 保活时点与开关、余额刷新间隔）、账号池与流量治理参数、冷却、上游超时与 UA / `cache_retention` / `tls_fingerprint`、提示词模式、脱敏 / 粘性开关 |
 | **运行日志** | 最近 500 行服务日志 + 请求表格日志（自动滚动开关），支持按「任务 / 对话 / 系统」频道筛选 |
 
-> 账号行内「任务」按钮打开**积分任务弹窗**：展示全部任务（进度 / 奖励分数与能量 / 状态）；「全部接受」批量报名；「一键完成可自动任务」覆盖 **17 个任务**（推进进度 + 异步计分等待 + **自动领奖**，幂等可重复点）；其余任务展示操作指引。
+> 账号行内「任务」按钮打开**积分任务弹窗**：展示全部任务（进度 / 奖励分数与能量 / 状态）；「全部接受」批量报名；「一键完成可自动任务」覆盖 **17 个成长任务 + 5 个 2026-11 活动专家任务**（推进进度 + 异步计分等待 + **自动领奖**，幂等可重复点）；其余任务展示操作指引。
 
 > 其中「**调用记录**」视图，以及「用量」的缓存命中 / 思考 token / 积分维度与趋势图重写，为**本项目二开新增**（上游面板没有），详见 [本项目的二开特性](#-本项目的二开特性)。
 
-**配置热生效**：保存配置后，`api_key`、`cooldown.soft_rate` / `soft_rate_max` / `model_rate_max`、`features.sanitize_blacklist_fingerprints`、
-`pool.*`（熔断/在途/权重/降权/探索窗口）、`schedule.*`（六类时点 / 开关 / 余额刷新间隔）**立即生效，无需重启**；
+**配置热生效**：保存配置后，`api_key`、`cooldown.*`、`features.sanitize_blacklist_fingerprints`、`model_routes` / `models.*`、
+`pool.*`（熔断/在途/权重/降权/探索窗口）、`schedule.*`（六类时点 / 开关 / 余额刷新间隔）、
+`upstream.cache_retention` / `tls_fingerprint` **立即生效，无需重启**；
 装配期依赖的字段（`listen`、`auth_dir`、`state_file`、`upstream.timeout_seconds` / `header_timeout_seconds` / `idle_timeout_seconds`、
 `upstash.*`、`session_sticky.ttl` / `gc_interval`）保存后会提示"需重启进程生效"。配置写入采用「深合并且原子替换」：
 只更新面板表单覆盖的键，用户手写的未知键与其余字段原样保留。
@@ -484,7 +504,7 @@ http://127.0.0.1:7863/panel/
 
 顶部「刷新」按钮 = 向上游全量查询真实余额并回写（5 秒自动轮询只读内存，不打上游）。
 
-面板后端接口挂在 `/panel/api/*`（同一 Bearer 鉴权，**只认主密钥**；含 Key 管理的 `GET/POST /panel/api/keys`、`POST /panel/api/keys/{id}/update`、`POST /panel/api/keys/{id}/remove`），可脚本化调用；账号运维操作均落到池既有入口（`Revive`/`Disable`/`Remove` 等），与 `/status` 观测口径一致。
+面板后端接口挂在 `/panel/api/*`（同一 Bearer 鉴权，**只认主密钥**；含密钥管理的 `GET/POST /panel/api/keys`、`/{id}/update`、`/{id}/regenerate`、`/{id}/remove`，账号治理的 `POST /panel/api/accounts/{uid}/settings`、`/panel/api/accounts/batch`，分组 CRUD 的 `GET/POST /panel/api/groups`、`/{id}/update`、`/{id}/delete`，以及 `GET /panel/api/routing`），可脚本化调用；账号运维操作均落到池既有入口（`Revive`/`Disable`/`Remove` 等），与 `/status` 观测口径一致。
 
 **安全响应头**：面板页面与全部 `/panel/api/*` 响应统一带 `Content-Security-Policy`（`default-src 'none'`，脚本仅同源，`frame-ancestors 'none'` 禁嵌套）、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer` 等；前端脚本独立为同源 `app.js`，不含内联脚本与内联事件处理器。
 
@@ -506,8 +526,9 @@ http://127.0.0.1:7863/panel/
 | `GET /v1/models` | Bearer（`api_key` 非空时） | 模型列表（纯动态拉取，缓存 1h；失败返回空列表 + 5min 负缓存）；每模型带 `context_length`/`max_output_tokens`（四级查找链：上游目录 → 内置知识表 → model.json 缓存 → models.dev）、`reasoning_supported_efforts`/`reasoning_default_effort` 思考档位及描述/标签/倍率等全字段（上游有返回时） |
 | `GET /status` | Bearer（`api_key` 非空时） | 账号状态汇总 + 每账号详情（积分/冷却/熔断/在途/粘性） |
 | `GET /healthz` | 无 | 健康检查：有 healthy 且未占满账号返回 200，否则 503；响应带身份标识（见下） |
+| `GET /readyz` | 无 | 就绪检查：正常返回 200，收到停机信号开始排空后返回 503（供编排系统区分存活与就绪） |
 
-> 鉴权规则：`/v1/*`、`/mcp` 与 `/status` 接受**主密钥**（`config.json → api_key`）或**任一启用的托管密钥**（面板「Key 管理」创建）；仅当 `api_key` 非空才校验，`/v1/messages` 与 `/mcp` 同时兼容 Bearer、`x-api-key`。**`api_key` 为空时上述端点直接放行**（此时托管密钥也不生效）；`/healthz` 恒无鉴权。面板 `/panel/api/*` 只认主密钥——托管密钥不能进入管理面。
+> 鉴权规则：`/v1/*`、`/mcp` 与 `/status` 接受**主密钥**（`config.json → api_key`）或**任一启用的托管密钥**（面板「密钥管理」创建）；仅当 `api_key` 非空才校验，`/v1/messages` 与 `/mcp` 同时兼容 Bearer、`x-api-key`。**`api_key` 为空时上述端点直接放行**（此时托管密钥也不生效）；`/healthz` 与 `/readyz` 恒无鉴权。面板 `/panel/api/*` 只认主密钥——托管密钥不能进入管理面。
 
 `/healthz` 响应示例（200 / 503 同结构，仅状态码与计数变化）：
 
@@ -575,7 +596,7 @@ curl "http://127.0.0.1:8080/v1beta/models/<model>:generateContent?key=<api_key>"
 
 ### Docker 镜像
 
-多阶段镜像（`golang:1.23-alpine` 构建 → `alpine:3.20` 运行）一次编译全部四个二进制并随镜像分发：
+多阶段镜像（`golang:1.26.1-alpine` 构建 → `alpine:3.20` 运行）一次编译全部四个二进制并随镜像分发：
 
 - **wb2api**（主服务）、**signin_bin**、**login**、**credit** + 脚本（`login.sh` / `signin.sh` / `credit.sh` / `scripts/probe_active.py`）
 - 以 `app` 用户（uid 10001）运行，`app/auths` 与 `app/data` 预建
@@ -647,11 +668,12 @@ python3 scripts/probe_max_tokens.py   --base http://127.0.0.1:7863/v1 --key sk-x
 - 请求日志字段：序号 / 模型 / 模式 / 状态码 / **uid 前 8 位** / TTFB / token 数——**不含** `accessToken` / `refreshToken` / `api_key` 明文（不读取 `Authorization` 头）
 - 日志写 **stdout / stderr**（容器内进入 `docker logs`），代码无任何落盘日志文件
 - 面板「调用记录」为**纯内存环形缓冲**（最近 300 条，重启即清空），只存 uid / 昵称 / 域 / 模型 / 状态 / 耗时 / token 计数 / 积分，**不含凭证与请求内容**，也不落盘；失败行额外存 HTTP 状态、错误分类与**上游错误原文**（截断 600 字节——上游错误体通常是 `code` / `message`，不含用户提示词正文）
-- **托管 API 密钥**（面板「Key 管理」）落在 `data/api_keys.json`（`0600`，明文——与 `auths/` 同口径：本机私有部署，面板需要「显示 / 复制」），面板列表默认掩码显示；校验走 SHA-256 摘要 + `subtle.ConstantTimeCompare` 常量时间比较；**停用 / 删除立即失效**。备份时按敏感文件对待
+- **托管 API 密钥**（面板「密钥管理」）落在 `data/api_keys.json`（`0600`，明文——与 `auths/` 同口径：本机私有部署，面板需要「显示 / 复制」），面板列表默认掩码显示；校验走 SHA-256 摘要 + `subtle.ConstantTimeCompare` 常量时间比较；**停用 / 删除 / 重置立即失效**。备份时按敏感文件对待
 
 ### 3. 发布来源与合规边界
 
 - **产物全部由 CI 从源码构建**：仓库不含提交的二进制；打 `v*` tag 时 `go-binaries` 工作流构建五平台二进制（Windows amd64 / Linux amd64·arm64 / macOS amd64·arm64）并附 `checksums.txt` 发布到 Release，tag 与源码 `appVersion` 不一致会直接构建失败（`appVersion` 的 `-zhima` 后缀是本仓库的定制标识，比对 tag 前由 CI 剥掉，同时兼容上游的 `-panel`；面板侧栏显示的即该版本串）
+- **Release 说明自动生成**：`publish` 任务读取上一版 tag 到当前 tag 之间的提交，按 `feat` / `fix` / `build` / `docs` / `style` 等类型分组生成中文变更列表（过滤 `chore(release)` 版本提交），末尾附上一版到本版的 compare 链接，写入 Release 正文——发版前无需手写更新日志，提交信息规范即发布说明
 - **容器镜像**：`docker-ghcr` 工作流在打 `v*` tag / 手动触发时构建多架构镜像（amd64 / arm64）并推送 GHCR（不再随 push `main` 出镜像，省 Action 配额；手动在默认分支触发会额外推 `latest`），PR 仅构建验证不推送
 - **不引用第三方产物**：依赖仅由 `go.mod` / `go.sum` 约束；镜像基于官方 `golang` / `alpine` 基础镜像 + 仓库内 Dockerfile 多阶段构建，本地 `docker compose build` 与 CI 同源
 - 登录 / 签到 / 积分工具：`./login.sh` / `./signin.sh` / `./credit.sh`
