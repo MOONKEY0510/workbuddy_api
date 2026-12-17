@@ -135,12 +135,71 @@ jobs:
         run: |
           PREV=$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)
           echo "prev=${PREV}" >> "$GITHUB_OUTPUT"
+      - name: 生成 Release 说明
+        run: |
+          PREV="${{ steps.prev.outputs.prev }}"
+          RANGE="${GITHUB_REF_NAME}"
+          if [ -n "$PREV" ]; then
+            RANGE="${PREV}..${GITHUB_REF_NAME}"
+          fi
+          python3 - "$RANGE" "$PREV" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" <<'PY' > release-notes.md
+          import re
+          import subprocess
+          import sys
+
+          rng, prev, repo, tag = sys.argv[1:5]
+          log = subprocess.check_output(
+              ["git", "log", "--reverse", "--pretty=format:%h%x09%s", rng],
+              text=True,
+          )
+          groups = [
+              ("feat", "新功能"),
+              ("fix", "修复"),
+              ("perf", "性能"),
+              ("refactor", "重构"),
+              ("build", "构建与依赖"),
+              ("docs", "文档"),
+              ("style", "代码风格"),
+              ("test", "测试"),
+              ("chore", "维护"),
+          ]
+          buckets = {key: [] for key, _ in groups}
+          ones = []
+          for line in log.splitlines():
+              if not line.strip():
+                  continue
+              sha, subject = line.split("\t", 1)
+              m = re.match(r"^([a-zA-Z]+)(?:\([^)]*\))?!?:\s*(.*)$", subject)
+              if m:
+                  kind, text = m.group(1).lower(), m.group(2)
+              else:
+                  kind, text = "other", subject
+              if kind == "chore" and re.search(r"release|appVersion", text, re.I):
+                  continue
+              if kind in buckets:
+                  buckets[kind].append((sha, text))
+              else:
+                  ones.append((sha, text))
+          print("CI 自动构建发布（五平台二进制 + checksums）。\n")
+          for key, title in groups:
+              items = buckets.get(key, [])
+              if not items:
+                  continue
+              print(f"### {title}\n")
+              for sha, text in items:
+                  print(f"- {text} ({sha})")
+              print()
+          if ones:
+              print("### 其他\n")
+              for sha, text in ones:
+                  print(f"- {text} ({sha})")
+              print()
+          if prev:
+              print(f"完整变更：https://github.com/{repo}/compare/{prev}...{tag}")
+          PY
       - uses: softprops/action-gh-release@v2
         with:
           name: ${{ github.ref_name }}-zhima
           prerelease: ${{ contains(github.ref_name, '-') }}
-          body: |
-            CI 自动构建发布（五平台二进制 + checksums）。
-
-            完整变更：https://github.com/${{ github.repository }}/compare/${{ steps.prev.outputs.prev }}...${{ github.ref_name }}
+          body_path: release-notes.md
           files: dist/*
